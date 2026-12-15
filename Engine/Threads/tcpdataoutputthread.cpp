@@ -30,6 +30,24 @@
 
 #include "tcpdataoutputthread.h"
 
+namespace {
+
+// Per-channel cache built once per data block.  The sample loop below runs once
+// per sample and per channel, so doing channelByName(), QString/std::string
+// construction, or waveform-map lookups there is far too expensive for 30 kHz.
+struct TcpChannelPlan {
+    Channel *channel = nullptr;
+    GpuWaveformAddress wideAddress = { GpuWaveformWideband, -1 };
+    GpuWaveformAddress lowAddress = { GpuWaveformLowpass, -1 };
+    GpuWaveformAddress highAddress = { GpuWaveformHighpass, -1 };
+    uint16_t *spikeWaveform = nullptr;
+    float *dcWaveform = nullptr;
+    uint16_t *stimWaveform = nullptr;
+    float *analogWaveform = nullptr;
+};
+
+} // namespace
+
 TCPDataOutputThread::TCPDataOutputThread(WaveformFifo *waveformFifo_, const double sampleRate_, SystemState *state_, QObject *parent) :
     QThread(parent),
     tcpWaveformDataCommunicator(state_->tcpWaveformDataCommunicator->communicator),
@@ -96,6 +114,34 @@ void TCPDataOutputThread::run()
                             continue;
                         }
 
+                        // Resolve channels and waveform addresses once per block; not
+                        // once per sample (which is what made the old loop too slow).
+                        std::vector<TcpChannelPlan> channelPlan;
+                        channelPlan.reserve(enabledChannelNames.size());
+                        for (int channel = 0; channel < enabledChannelNames.size(); ++channel) {
+                            Channel *thisChannel = signalSources->channelByName(enabledChannelNames[channel]);
+                            TcpChannelPlan plan;
+                            plan.channel = thisChannel;
+                            if (thisChannel->getSignalType() == AmplifierSignal) {
+                                const std::string baseName = enabledChannelNames[channel].toStdString();
+                                plan.wideAddress = waveformFifo->getGpuWaveformAddress(baseName + "|WIDE");
+                                plan.lowAddress = waveformFifo->getGpuWaveformAddress(baseName + "|LOW");
+                                plan.highAddress = waveformFifo->getGpuWaveformAddress(baseName + "|HIGH");
+                                plan.spikeWaveform = waveformFifo->getDigitalWaveformPointer(baseName + "|SPK");
+                                if (state->getControllerTypeEnum() == ControllerStimRecord) {
+                                    plan.dcWaveform = waveformFifo->getAnalogWaveformPointer(baseName + "|DC");
+                                    plan.stimWaveform = waveformFifo->getDigitalWaveformPointer(baseName + "|STIM");
+                                }
+                            } else {
+                                plan.analogWaveform = waveformFifo->getAnalogWaveformPointer(
+                                    enabledChannelNames[channel].toStdString());
+                            }
+                            channelPlan.push_back(plan);
+                        }
+
+                        uint16_t* boardDigitalInWaveform = waveformFifo->getDigitalWaveformPointer("DIGITAL-IN-WORD");
+                        uint16_t* boardDigitalOutWaveform = waveformFifo->getDigitalWaveformPointer("DIGITAL-OUT-WORD");
+
                         for (int i = 0; i < FramesPerBlock * state->tcpNumDataBlocksWrite->getValue(); ++i) {
                             if ((i % FramesPerBlock) == 0) {
                                 waveformArray.replace(waveformArrayIndex, sizeof(TCPWaveformMagicNumber), (const char*)(&TCPWaveformMagicNumber), sizeof(TCPWaveformMagicNumber));
@@ -112,10 +158,8 @@ void TCPDataOutputThread::run()
                             waveformArrayIndex += sizeof(timestamp);
 
                             // Grab digital in word and digital out word
-                            uint16_t* boardDigitalInWaveform = waveformFifo->getDigitalWaveformPointer("DIGITAL-IN-WORD");
                             uint16_t digitalInWord = waveformFifo->getDigitalData(WaveformFifo::ReaderTCP, boardDigitalInWaveform, i);
                             bool digitalInWordSent = false;
-                            uint16_t* boardDigitalOutWaveform = waveformFifo->getDigitalWaveformPointer("DIGITAL-OUT-WORD");
                             uint16_t digitalOutWord = waveformFifo->getDigitalData(WaveformFifo::ReaderTCP, boardDigitalOutWaveform, i);
                             bool digitalOutWordSent = false;
 
@@ -123,15 +167,13 @@ void TCPDataOutputThread::run()
 
                             for (int channel = 0; channel < enabledChannelNames.size(); ++channel) {
 
-                                Channel *thisChannel = signalSources->channelByName(enabledChannelNames[channel]);
+                                Channel *thisChannel = channelPlan[channel].channel;
 
                                 // If this channel is an amplifier signal, read all enabled bands
                                 if (thisChannel->getSignalType() == AmplifierSignal) {
 
                                     if (thisChannel->getOutputToTcp()) {
-                                        std::string waveName = QString(enabledChannelNames[channel] + "|WIDE").toStdString();
-                                        if (!waveformFifo->gpuWaveformPresent(waveName)) continue; // Error happened here - we should flag that there was a problem.
-                                        GpuWaveformAddress waveformAddress = waveformFifo->getGpuWaveformAddress(waveName);
+                                        GpuWaveformAddress waveformAddress = channelPlan[channel].wideAddress;
                                         if (waveformAddress.waveformIndex < 0) continue; // Error happened here - we should flag that there was a problem.
                                         uint16_t thisSample = waveformFifo->getGpuAmplifierDataRaw(WaveformFifo::ReaderTCP, waveformAddress, i);
                                         waveformArray.replace(waveformArrayIndex, sizeof(thisSample), (const char*)(&thisSample), sizeof(thisSample));
@@ -139,9 +181,7 @@ void TCPDataOutputThread::run()
                                     }
 
                                     if (thisChannel->getOutputToTcpLow()) {
-                                        std::string waveName = QString(enabledChannelNames[channel] + "|LOW").toStdString();
-                                        if (!waveformFifo->gpuWaveformPresent(waveName)) continue; // Error happened here - we should flag that there was a problem.
-                                        GpuWaveformAddress waveformAddress = waveformFifo->getGpuWaveformAddress(waveName);
+                                        GpuWaveformAddress waveformAddress = channelPlan[channel].lowAddress;
                                         if (waveformAddress.waveformIndex < 0) continue; // Error happened here - we should flag that there was a problem.
                                         uint16_t thisSample = waveformFifo->getGpuAmplifierDataRaw(WaveformFifo::ReaderTCP, waveformAddress, i);
                                         waveformArray.replace(waveformArrayIndex, sizeof(thisSample), (const char*)(&thisSample), sizeof(thisSample));
@@ -149,9 +189,7 @@ void TCPDataOutputThread::run()
                                     }
 
                                     if (thisChannel->getOutputToTcpHigh()) {
-                                        std::string waveName = QString(enabledChannelNames[channel] + "|HIGH").toStdString();
-                                        if (!waveformFifo->gpuWaveformPresent(waveName)) continue; // Error happened here - we should flag that there was a problem.
-                                        GpuWaveformAddress waveformAddress = waveformFifo->getGpuWaveformAddress(waveName);
+                                        GpuWaveformAddress waveformAddress = channelPlan[channel].highAddress;
                                         if (waveformAddress.waveformIndex < 0) continue; // Error happened here - we should flag that there was a problem.
                                         uint16_t thisSample = waveformFifo->getGpuAmplifierDataRaw(WaveformFifo::ReaderTCP, waveformAddress, i);
                                         waveformArray.replace(waveformArrayIndex, sizeof(thisSample), (const char*)(&thisSample), sizeof(thisSample));
@@ -159,8 +197,7 @@ void TCPDataOutputThread::run()
                                     }
 
                                     if (thisChannel->getOutputToTcpSpike()) {
-                                        std::string waveName = QString(enabledChannelNames[channel] + "|SPK").toStdString();
-                                        uint16_t* spikeWaveform = waveformFifo->getDigitalWaveformPointer(waveName);
+                                        uint16_t* spikeWaveform = channelPlan[channel].spikeWaveform;
                                         uint8_t spikeId = (uint8_t) waveformFifo->getDigitalData(WaveformFifo::ReaderTCP, spikeWaveform, i);
                                         if (spikeId != SpikeIdNoSpike) {
                                             // Create 14-byte chunk with magic num, native name, timestamp, and spike ID
@@ -183,8 +220,7 @@ void TCPDataOutputThread::run()
                                     }
 
                                     if (thisChannel->getOutputToTcpDc()) {
-                                        std::string waveName = QString(enabledChannelNames[channel] + "|DC").toStdString();
-                                        float *dcWaveform = waveformFifo->getAnalogWaveformPointer(waveName);
+                                        float *dcWaveform = channelPlan[channel].dcWaveform;
                                         float thisSampleFloat = waveformFifo->getAnalogData(WaveformFifo::ReaderTCP, dcWaveform, i);
                                         uint16_t thisSample = round((thisSampleFloat / -0.01923) + 512);
                                         waveformArray.replace(waveformArrayIndex, sizeof(thisSample), (const char*)(&thisSample), sizeof(thisSample));
@@ -192,8 +228,7 @@ void TCPDataOutputThread::run()
                                     }
 
                                     if (thisChannel->getOutputToTcpStim()) {
-                                        std::string waveName = QString(enabledChannelNames[channel] + "|STIM").toStdString();
-                                        uint16_t *stimWaveform = waveformFifo->getDigitalWaveformPointer(waveName);
+                                        uint16_t *stimWaveform = channelPlan[channel].stimWaveform;
                                         uint16_t thisSampleUSB = waveformFifo->getDigitalData(WaveformFifo::ReaderTCP, stimWaveform, i);
                                         bool stimPolarityNegative = thisSampleUSB & (1 << 8);
                                         bool stimOn = thisSampleUSB & 1;
@@ -217,8 +252,7 @@ void TCPDataOutputThread::run()
                                     if (thisChannel->getOutputToTcp()) {
                                         // Once every 4 samples, aux input actually gets a sample.
                                         if (i % 4 == 0) {
-                                            std::string waveName = QString(enabledChannelNames[channel]).toStdString();
-                                            float *auxWaveform = waveformFifo->getAnalogWaveformPointer(waveName);
+                                            float *auxWaveform = channelPlan[channel].analogWaveform;
                                             float thisSampleFloat = waveformFifo->getAnalogData(WaveformFifo::ReaderTCP, auxWaveform, i / 4);
                                             uint16_t thisSample = round((thisSampleFloat / 37.4e-6));
                                             waveformArray.replace(waveformArrayIndex, sizeof(thisSample), (const char*)(&thisSample), sizeof(thisSample));
@@ -239,8 +273,7 @@ void TCPDataOutputThread::run()
                                     if (thisChannel->getOutputToTcp()) {
                                         // Once every data block, supply voltage actually gets a sample
                                         if (i % FramesPerBlock == 0) {
-                                            std::string waveName = QString(enabledChannelNames[channel]).toStdString();
-                                            float *vddWaveform = waveformFifo->getAnalogWaveformPointer(waveName);
+                                            float *vddWaveform = channelPlan[channel].analogWaveform;
                                             float thisSampleFloat = waveformFifo->getAnalogData(WaveformFifo::ReaderTCP, vddWaveform, i / FramesPerBlock);
                                             uint16_t thisSample = round((thisSampleFloat / 74.8e-6));
                                             waveformArray.replace(waveformArrayIndex, sizeof(thisSample), (const char*)(&thisSample), sizeof(thisSample));
@@ -259,8 +292,7 @@ void TCPDataOutputThread::run()
                                 if (thisChannel->getSignalType() == BoardAdcSignal) {
 
                                     if (thisChannel->getOutputToTcp()) {
-                                        std::string waveName = QString(enabledChannelNames[channel]).toStdString();
-                                        float *adcWaveform = waveformFifo->getAnalogWaveformPointer(waveName);
+                                        float *adcWaveform = channelPlan[channel].analogWaveform;
                                         float thisSampleFloat = waveformFifo->getAnalogData(WaveformFifo::ReaderTCP, adcWaveform, i);
                                         uint16_t thisSample;
                                         if (state->getControllerTypeEnum() == ControllerRecordUSB2) {
@@ -277,8 +309,7 @@ void TCPDataOutputThread::run()
                                 if (thisChannel->getSignalType() == BoardDacSignal) {
 
                                     if (thisChannel->getOutputToTcp()) {
-                                        std::string waveName = QString(enabledChannelNames[channel]).toStdString();
-                                        float *dacWaveform = waveformFifo->getAnalogWaveformPointer(waveName);
+                                        float *dacWaveform = channelPlan[channel].analogWaveform;
                                         float thisSampleFloat = waveformFifo->getAnalogData(WaveformFifo::ReaderTCP, dacWaveform, i);
                                         uint16_t thisSample = round(thisSampleFloat * 3200) + 32768;
                                         waveformArray.replace(waveformArrayIndex, sizeof(thisSample), (const char*)(&thisSample), sizeof(thisSample));
