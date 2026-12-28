@@ -78,6 +78,7 @@ public:
         ReaderDisk,
         ReaderAudio,
         ReaderTCP,
+        ReaderSorter,
         NumberOfReaders   // Don't use this last enum; used only by constructor to count total number of readers.
     };
 

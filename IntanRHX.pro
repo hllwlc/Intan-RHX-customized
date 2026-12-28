@@ -306,3 +306,6 @@ unix:!macx: {
     QMAKE_LFLAGS += '-Wl,-rpath,\'\$$ORIGIN\'' # Flag that at runtime, look for shared libraries (like
                                            # libokFrontPanel.so) at the same directory as the binary
 }
+
+# SpikeSort 实时分选模块（自包含文件夹，详见 SpikeSort/spike_sort.pri）
+include($$PWD/SpikeSort/spike_sort.pri)

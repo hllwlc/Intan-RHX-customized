@@ -131,6 +131,7 @@ public:
     QString endTimePlaybackFile() const;
 
     void resetWaveformFifo();
+    WaveformFifo* getWaveformFifo() const { return waveformFifo; }  // SpikeSort 模块读线程访问
 
     bool measureImpedances();
     bool saveImpedances();

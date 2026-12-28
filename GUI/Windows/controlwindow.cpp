@@ -40,6 +40,7 @@
 #include "referenceselectdialog.h"
 #include "controlwindow.h"
 #include "scrollablemessageboxdialog.h"
+#include "spike_sort_module.h"
 
 ControlWindow::ControlWindow(SystemState* state_, CommandParser* parser_, ControllerInterface* controllerInterface_, AbstractRHXController* rhxController_) :
     QMainWindow(nullptr), // Since the parent isn't a QMainWindow but a QDialog, just pass a nullptr
@@ -783,6 +784,7 @@ void ControlWindow::createMenus()
         toolsMenu->addAction(psthAction);
         toolsMenu->addAction(spectrogramAction);
         toolsMenu->addAction(probeMapAction);
+        toolsMenu->addAction(spikesort::SpikeSortModule::menuAction(controllerInterface, state, this));
 
         // Network menu
         tcpMenu = menuBar()->addMenu(tr("Network"));
