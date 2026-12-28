@@ -9,9 +9,9 @@ SorterDataThread::SorterDataThread(WaveformFifo* fifo, SystemState* state, QObje
     : QThread(parent), fifo_(fifo), state_(state) {
     collectAmpChannels();
     int n = numChannels_.load();
-    int def = n < 32 ? n : 32;
-    selection_.resize(def);
-    for (int i = 0; i < def; ++i) selection_[i] = i;
+    // 默认全通道，与独立程序 Worker.start 传全通道一致。
+    selection_.resize(n);
+    for (int i = 0; i < n; ++i) selection_[i] = i;
 }
 
 SorterDataThread::~SorterDataThread() {

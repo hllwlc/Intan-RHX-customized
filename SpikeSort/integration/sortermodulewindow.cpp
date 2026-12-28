@@ -41,6 +41,9 @@ SorterModuleWindow::SorterModuleWindow(std::shared_ptr<app::StateStore> state,
     setStyleSheet(app::theme::light_stylesheet());
     setWindowTitle(QStringLiteral("Spike Sort — 实时分选"));
     resize(1280, 800);
+    // 去掉最小化按钮，仅保留最大化与关闭。
+    setWindowFlags((windowFlags() | Qt::WindowMaximizeButtonHint | Qt::WindowCloseButtonHint)
+                   & ~Qt::WindowMinimizeButtonHint);
 
     timer_ = new QTimer(this);
     connect(timer_, &QTimer::timeout, this, &SorterModuleWindow::onTick);
@@ -67,9 +70,6 @@ void SorterModuleWindow::setupUi() {
 
     clear_btn_ = new QPushButton(QStringLiteral("清除数据"), control_bar);
     connect(clear_btn_, &QPushButton::clicked, this, &SorterModuleWindow::onClear);
-    ctrl->addWidget(clear_btn_);
-
-    ctrl->addWidget(vsep());
 
     ctrl->addWidget(new QLabel(QStringLiteral("阈值："), control_bar));
     threshold_mode_combo_ = new QComboBox(control_bar);
@@ -128,6 +128,7 @@ void SorterModuleWindow::setupUi() {
             this, &SorterModuleWindow::onMaxClustersChanged);
     ctrl->addWidget(max_clusters_spin_);
     ctrl->addStretch(1);
+    ctrl->addWidget(clear_btn_);  // 清除数据置于顶部最右
     root->addWidget(control_bar);
 
     tabs_ = new QTabWidget(central);

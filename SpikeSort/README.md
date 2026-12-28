@@ -48,7 +48,7 @@ SorterDataThread.run()
    freeOldData(ReaderSorter)        # ★ 拷贝完立即释放，先于入队
    pushBounded(blk)                 # 满丢最旧 + dropped 计数，绝不反压
         ▼
-有界队列（kMaxBlocks=256）
+有界队列（kMaxBlocks=512，与独立程序一致；默认读全通道）
         ▼
 FifoBlockSource → app::Worker.loop()（与独立程序同一份循环）
    record_trace → 每 32 块估阈值(MAD×倍数) → 12000 样本预热 → OnlineSorter::process_block

@@ -66,7 +66,7 @@ private:
     mutable std::mutex qMtx_;
     std::deque<sorter::WaveformBlock> queue_;
     std::atomic<int64_t> dropped_{0};
-    static constexpr size_t kMaxBlocks = 256;
+    static constexpr size_t kMaxBlocks = 512;  // 与独立程序 RhxClient 接收缓冲一致
 };
 
 }  // namespace spikesort
