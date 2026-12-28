@@ -814,6 +814,9 @@ void ControlWindow::createStatusBar()
     statusBarLabel = new QLabel(tr(""));
     statusBar()->addWidget(statusBarLabel, 1);
     statusBar()->setSizeGripEnabled(false); // Fixed window size
+    QLabel* versionLabel = new QLabel(QStringLiteral("v0.0.1"));
+    versionLabel->setStyleSheet(QStringLiteral("color: #555555; padding-right: 4px;"));
+    statusBar()->addPermanentWidget(versionLabel);  // 主窗口右下角版本号
 }
 
 void ControlWindow::updateFromState()
