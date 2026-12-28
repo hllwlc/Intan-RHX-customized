@@ -12,6 +12,7 @@
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStatusBar>
+#include <QStyleFactory>
 #include <QTabWidget>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -41,6 +42,8 @@ SorterModuleWindow::SorterModuleWindow(std::shared_ptr<app::StateStore> state,
     setStyleSheet(app::theme::light_stylesheet());
     setWindowTitle(QStringLiteral("Spike Sort — 实时分选"));
     resize(1280, 800);
+    // 用原生 Windows 风格（与独立程序一致），覆盖 RHX 全局的 Fusion。
+    setStyle(QStyleFactory::create("windowsvista"));
     // 去掉最小化按钮，仅保留最大化与关闭。
     setWindowFlags((windowFlags() | Qt::WindowMaximizeButtonHint | Qt::WindowCloseButtonHint)
                    & ~Qt::WindowMinimizeButtonHint);
@@ -139,10 +142,6 @@ void SorterModuleWindow::setupUi() {
     tabs_->addTab(multi_, QStringLiteral("多通道视图"));
     tabs_->addTab(row_view_, QStringLiteral("逐通道视图"));
     tabs_->addTab(single_, QStringLiteral("单通道视图"));
-    connect(row_view_, &app::RowViewPanel::channelSelected, this, [this](int ch) {
-        single_->set_channel(ch);
-        tabs_->setCurrentWidget(single_);
-    });
     root->addWidget(tabs_, 1);
 
     auto* sb = new QStatusBar(this);
