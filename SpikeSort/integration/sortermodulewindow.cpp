@@ -225,7 +225,10 @@ void SorterModuleWindow::updateAlgorithmControls() {
     max_clusters_spin_->setVisible(show);
 }
 
-void SorterModuleWindow::onClear() { state_->clear(); }
+void SorterModuleWindow::onClear() {
+    state_->clear();
+    if (worker_) worker_->reset_data();
+}
 
 void SorterModuleWindow::onThresholdModeChanged(int index) {
     bool mad = (index == 0);

@@ -34,6 +34,7 @@ public:
 
     std::vector<sorter::WaveformBlock> poll(int max_blocks);
     int64_t dropped() const { return dropped_.load(); }
+    void reset_dropped() { dropped_.store(0); }
     double sampleRate() const;
     int numChannels() const { return numChannels_.load(); }
 
