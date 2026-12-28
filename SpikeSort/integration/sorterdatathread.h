@@ -61,7 +61,7 @@ private:
 
     std::vector<std::string> ampNames_;   // 仅 run 线程/构造期访问
     std::vector<PlanEntry> plan_;
-    int blocksPerRead_ = 4;
+    int blocksPerRead_ = 1;  // 128 样本/块，与独立程序 RhxClient 一致，保证阈值重估/预热节奏对齐
 
     mutable std::mutex qMtx_;
     std::deque<sorter::WaveformBlock> queue_;
