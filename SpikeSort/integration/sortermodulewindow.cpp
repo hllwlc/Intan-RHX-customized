@@ -165,6 +165,9 @@ void SorterModuleWindow::setupUi() {
 
 void SorterModuleWindow::startSorting() {
     if (worker_ && worker_->running()) return;
+    // 每个分选会话从空状态开始（与独立程序全新启动一致），避免重开窗时直接显示上次累积的
+    // 波形/分选结果，看起来像没有预热逐渐填充的过程。
+    state_->clear();
     worker_ = std::make_unique<app::Worker>(state_, std::make_unique<FifoBlockSource>(thread_));
     applySettings();
     worker_->start();
