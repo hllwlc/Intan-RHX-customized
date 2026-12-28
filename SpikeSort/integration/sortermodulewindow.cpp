@@ -152,6 +152,9 @@ void SorterModuleWindow::setupUi() {
     active_ch_label_ = new QLabel(QStringLiteral("通道: 0"), sb);
     for (auto* w : {fps_label_, latency_label_, dropped_label_, artifact_label_, active_ch_label_})
         sb->addPermanentWidget(w);
+    auto* version_label = new QLabel(QStringLiteral("v0.0.1"), sb);
+    version_label->setStyleSheet(QString("color:%1; padding-right:4px;").arg(app::theme::TEXT_MUTED));
+    sb->addPermanentWidget(version_label);  // 右下角版本号
 
     connect(threshold_mode_combo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int){ saveSettings(); });
     connect(multiplier_spin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double){ saveSettings(); });
