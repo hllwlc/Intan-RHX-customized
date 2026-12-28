@@ -73,6 +73,7 @@ void SorterModuleWindow::setupUi() {
 
     ctrl->addWidget(new QLabel(QStringLiteral("阈值："), control_bar));
     threshold_mode_combo_ = new QComboBox(control_bar);
+    threshold_mode_combo_->setStyle(QStyleFactory::create("windowsvista"));
     threshold_mode_combo_->addItem(QStringLiteral("NSD倍数"), 0);
     threshold_mode_combo_->addItem(QStringLiteral("固定值"), 1);
     connect(threshold_mode_combo_, QOverload<int>::of(&QComboBox::currentIndexChanged),
@@ -112,6 +113,7 @@ void SorterModuleWindow::setupUi() {
 
     ctrl->addWidget(new QLabel(QStringLiteral("分选算法："), control_bar));
     sorter_combo_ = new QComboBox(control_bar);
+    sorter_combo_->setStyle(QStyleFactory::create("windowsvista"));
     sorter_combo_->addItem(QStringLiteral("PCA + GMM"), QStringLiteral("pca_gmm"));
     sorter_combo_->addItem(QStringLiteral("PCA + K-means"), QStringLiteral("pca_kmeans"));
     sorter_combo_->addItem(QStringLiteral("PCA + Bayesian EM"), QStringLiteral("pca_bayes"));
