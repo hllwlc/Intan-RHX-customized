@@ -44,9 +44,9 @@ SorterModuleWindow::SorterModuleWindow(std::shared_ptr<app::StateStore> state,
     resize(1280, 800);
     // 用原生 Windows 风格（与独立程序一致），覆盖 RHX 全局的 Fusion。
     setStyle(QStyleFactory::create("windowsvista"));
-    // 去掉最小化按钮，仅保留最大化与关闭。
-    setWindowFlags((windowFlags() | Qt::WindowMaximizeButtonHint | Qt::WindowCloseButtonHint)
-                   & ~Qt::WindowMinimizeButtonHint);
+    // 只保留关闭按钮：同时去掉最小化与最大化（Windows 原生标题栏才会真正隐藏二者，
+    // 否则保留最大化时最小化只会变灰禁用）。窗口仍可通过边框拖动缩放。
+    setWindowFlags(Qt::Window | Qt::WindowCloseButtonHint);
 
     timer_ = new QTimer(this);
     connect(timer_, &QTimer::timeout, this, &SorterModuleWindow::onTick);
