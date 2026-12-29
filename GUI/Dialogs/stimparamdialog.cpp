@@ -31,7 +31,6 @@
 #include <QtWidgets>
 #include "rhxregisters.h"
 #include "stimparamdialog.h"
-#include "stimpulsepreview.h"
 
 StimParamDialog::StimParamDialog(SystemState* state_, Channel* channel_, QWidget *parent) :
     QDialog(parent),
@@ -43,7 +42,6 @@ StimParamDialog::StimParamDialog(SystemState* state_, Channel* channel_, QWidget
     currentstep = RHXRegisters::stimStepSizeToDouble(state->getStimStepSizeEnum()) * 1.0e6;  // current step in microamps
 
     stimFigure = new StimFigure(parameters, this);
-    scaledPreview = new StimPulsePreview(this);
 
     QGroupBox* stimWaveFormGroupBox = new QGroupBox(tr("Stimulation Waveform"), this);
 
@@ -139,27 +137,10 @@ StimParamDialog::StimParamDialog(SystemState* state_, Channel* channel_, QWidget
     numberOfStimPulsesSpinBox->setRange(2, 256);
 
     pulseTrainPeriodLabel = new QLabel(tr("Pulse Train Period:"), this);
-    // Store the linked editors in fixed units. Crossing 1 ms must not rescale a
-    // value entered from the other control. RHX stores the period in microseconds.
-    pulseTrainPeriodSpinBox = new QDoubleSpinBox(this);
-    pulseTrainPeriodSpinBox->setObjectName("periodUs");
-    pulseTrainPeriodSpinBox->setDecimals(3);
-    pulseTrainPeriodSpinBox->setSuffix(" " + MicroSecondsSymbol);
-    pulseTrainPeriodSpinBox->setRange(timestep, 1.0e6);
-    pulseTrainPeriodSpinBox->setSingleStep(timestep);
-    pulseTrainPeriodSpinBox->setKeyboardTracking(false);
-    pulseTrainFrequencyLabel = new QLabel(tr("Pulse Train Frequency:"), this);
-    pulseTrainFrequencySpinBox = new QDoubleSpinBox(this);
-    pulseTrainFrequencySpinBox->setObjectName("frequencyHz");
-    pulseTrainFrequencySpinBox->setDecimals(4);
-    pulseTrainFrequencySpinBox->setRange(1, StimEdit::reciprocal(timestep));
-    pulseTrainFrequencySpinBox->setSuffix(" Hz");
-    pulseTrainFrequencySpinBox->setKeyboardTracking(false);
-    connect(pulseTrainFrequencySpinBox, &QDoubleSpinBox::valueChanged, this, [this](double frequency) {
-        const StimEdit::Grid grid{timestep, currentstep};
-        pulseTrainPeriodSpinBox->setValue(grid.snap(StimEdit::Period, StimEdit::reciprocal(frequency)));
-        calculatePulseTrainFrequency();
-    });
+    pulseTrainPeriodSpinBox = new TimeSpinBox(timestep, this);
+    pulseTrainPeriodSpinBox->setRange(0, 1000000);
+
+    pulseTrainFrequencyLabel = new QLabel(this);
 
     refractoryPeriodLabel = new QLabel(tr("Post-Stim Refractory Period:"), this);
     refractoryPeriodSpinBox = new TimeSpinBox(timestep, this);
@@ -287,12 +268,6 @@ StimParamDialog::StimParamDialog(SystemState* state_, Channel* channel_, QWidget
     // Update dialog's state based on structParameters.
     updateParametersFromState(parameters);
 
-    connect(this, &StimParamDialog::chargeChanged, this, &StimParamDialog::updateScaledPreview);
-    connect(interphaseDelaySpinBox, &TimeSpinBox::trueValueChanged, this, &StimParamDialog::updateScaledPreview);
-    connect(pulseOrTrainComboBox, &QComboBox::currentIndexChanged, this, &StimParamDialog::updateScaledPreview);
-    connect(numberOfStimPulsesSpinBox, &QSpinBox::valueChanged, this, &StimParamDialog::updateScaledPreview);
-    connect(pulseTrainPeriodSpinBox, &QDoubleSpinBox::valueChanged, this, &StimParamDialog::updateScaledPreview);
-
     // Stimulation waveform widgets' layout
     QHBoxLayout *stimShapeRow = new QHBoxLayout;
     stimShapeRow->addWidget(stimShapeLabel);
@@ -406,8 +381,6 @@ StimParamDialog::StimParamDialog(SystemState* state_, Channel* channel_, QWidget
 
     QHBoxLayout *pulseTrainFrequencyRow = new QHBoxLayout;
     pulseTrainFrequencyRow->addWidget(pulseTrainFrequencyLabel);
-    pulseTrainFrequencyRow->addStretch();
-    pulseTrainFrequencyRow->addWidget(pulseTrainFrequencySpinBox);
 
     QHBoxLayout *refractoryPeriodRow = new QHBoxLayout;
     refractoryPeriodRow->addWidget(refractoryPeriodLabel);
@@ -489,10 +462,7 @@ StimParamDialog::StimParamDialog(SystemState* state_, Channel* channel_, QWidget
     columns->addLayout(thirdColumn);
 
     QVBoxLayout *mainLayout = new QVBoxLayout;
-    auto plots = new QTabWidget(this);
-    plots->addTab(stimFigure, tr("Timing diagram"));
-    plots->addTab(scaledPreview, tr("Scaled current"));
-    mainLayout->addWidget(plots);
+    mainLayout->addWidget(stimFigure);
     mainLayout->addLayout(columns);
     mainLayout->addStretch();
     mainLayout->addLayout(finalRow);
@@ -528,7 +498,7 @@ void StimParamDialog::updateParametersFromState(StimParameters *parameters)
     secondPhaseDurationSpinBox->setValue(0);
     interphaseDelaySpinBox->setValue(0);
     postTriggerDelaySpinBox->setValue(0);
-    pulseTrainPeriodSpinBox->setMinimum(timestep);
+    pulseTrainPeriodSpinBox->setValue(0);
     refractoryPeriodSpinBox->setValue(0);
     firstPhaseAmplitudeSpinBox->setValue(0);
     secondPhaseAmplitudeSpinBox->setValue(0);
@@ -556,7 +526,7 @@ void StimParamDialog::updateParametersFromState(StimParameters *parameters)
     postTriggerDelaySpinBox->loadValue(parameters->postTriggerDelay->getValue());
     pulseOrTrainComboBox->setCurrentIndex(parameters->pulseOrTrain->getIndex());
     numberOfStimPulsesSpinBox->setValue(parameters->numberOfStimPulses->getValue());
-    pulseTrainPeriodSpinBox->setValue(parameters->pulseTrainPeriod->getValue());
+    pulseTrainPeriodSpinBox->loadValue(parameters->pulseTrainPeriod->getValue());
     refractoryPeriodSpinBox->loadValue(parameters->refractoryPeriod->getValue());
     maintainAmpSettleCheckBox->setChecked(parameters->maintainAmpSettle->getValue());
     enableAmpSettleCheckBox->setChecked(parameters->enableAmpSettle->getValue());
@@ -571,23 +541,6 @@ void StimParamDialog::updateParametersFromState(StimParameters *parameters)
     // Calculate frequency and charge so that the first labels that are displayed correspond to the loaded parameters.
     calculatePulseTrainFrequency();
     calculateCharge();
-    updateScaledPreview();
-}
-
-StimEdit::Pulse StimParamDialog::pulseFromEditors() const
-{
-    return {
-        double(stimShapeComboBox->currentIndex()), double(stimPolarityComboBox->currentIndex()),
-        firstPhaseAmplitudeSpinBox->getTrueValue(), secondPhaseAmplitudeSpinBox->getTrueValue(),
-        firstPhaseDurationSpinBox->getTrueValue(), secondPhaseDurationSpinBox->getTrueValue(),
-        interphaseDelaySpinBox->getTrueValue(), double(pulseOrTrainComboBox->currentIndex()),
-        double(numberOfStimPulsesSpinBox->value()), pulseTrainPeriodSpinBox->value()
-    };
-}
-
-void StimParamDialog::updateScaledPreview()
-{
-    scaledPreview->showPulse(pulseFromEditors(), {timestep, currentstep});
 }
 
 void StimParamDialog::activate()
@@ -605,23 +558,22 @@ void StimParamDialog::updateFromState()
 
 void StimParamDialog::accept()
 {
-    // The editor displays three decimal places. Convert back to samples before
-    // applying, especially when the period is exactly the sum of the phases.
-    const StimEdit::Grid grid{timestep, currentstep};
-    auto pulse = pulseFromEditors();
-    pulse[StimEdit::Period] = qMax(StimEdit::duration(pulse),
-                                   grid.snap(StimEdit::Period, pulse[StimEdit::Period]));
-    const auto error = grid.check(pulse);
-    if (enableStimCheckBox->isChecked() && !error.isEmpty()) {
-        QMessageBox::warning(this, tr("Invalid stimulation waveform"), error);
-        return;
-    }
-    StimEdit::write(*parameters, pulse, StimEdit::Mask().set());
+    // Save the values of the parameters from the dialog box into the object.
+    parameters->stimShape->setIndex(stimShapeComboBox->currentIndex());
+    parameters->stimPolarity->setIndex(stimPolarityComboBox->currentIndex());
+    parameters->firstPhaseDuration->setValue(firstPhaseDurationSpinBox->getTrueValue());
+    parameters->secondPhaseDuration->setValue(secondPhaseDurationSpinBox->getTrueValue());
+    parameters->interphaseDelay->setValue(interphaseDelaySpinBox->getTrueValue());
+    parameters->firstPhaseAmplitude->setValue(firstPhaseAmplitudeSpinBox->getTrueValue());
+    parameters->secondPhaseAmplitude->setValue(secondPhaseAmplitudeSpinBox->getTrueValue());
     parameters->enabled->setValue(enableStimCheckBox->isChecked());
     parameters->triggerSource->setIndex(triggerSourceComboBox->currentIndex());
     parameters->triggerEdgeOrLevel->setIndex(triggerEdgeOrLevelComboBox->currentIndex());
     parameters->triggerHighOrLow->setIndex(triggerHighOrLowComboBox->currentIndex());
     parameters->postTriggerDelay->setValue(postTriggerDelaySpinBox->getTrueValue());
+    parameters->pulseOrTrain->setIndex(pulseOrTrainComboBox->currentIndex());
+    parameters->numberOfStimPulses->setValue(numberOfStimPulsesSpinBox->value());
+    parameters->pulseTrainPeriod->setValue(pulseTrainPeriodSpinBox->getTrueValue());
     parameters->refractoryPeriod->setValue(refractoryPeriodSpinBox->getTrueValue());
     parameters->maintainAmpSettle->setValue(maintainAmpSettleCheckBox->isChecked());
     parameters->enableAmpSettle->setValue(enableAmpSettleCheckBox->isChecked());
@@ -645,7 +597,7 @@ void StimParamDialog::notifyFocusChanged(QWidget *lostFocus, QWidget *gainedFocu
     if (lostFocus == firstPhaseAmplitudeSpinBox->pointer()) emit highlightFirstPhaseAmplitude(false);
     if (lostFocus == secondPhaseAmplitudeSpinBox->pointer()) emit highlightSecondPhaseAmplitude(false);
     if (lostFocus == postTriggerDelaySpinBox->pointer()) emit highlightPostTriggerDelay(false);
-    if (lostFocus == pulseTrainPeriodSpinBox) emit highlightPulseTrainPeriod(false);
+    if (lostFocus == pulseTrainPeriodSpinBox->pointer()) emit highlightPulseTrainPeriod(false);
     if (lostFocus == refractoryPeriodSpinBox->pointer()) emit highlightRefractoryPeriod(false);
     if (lostFocus == preStimAmpSettleSpinBox->pointer()) emit highlightPreStimAmpSettle(false);
     if (lostFocus == postStimAmpSettleSpinBox->pointer()) emit highlightPostStimAmpSettle(false);
@@ -659,7 +611,7 @@ void StimParamDialog::notifyFocusChanged(QWidget *lostFocus, QWidget *gainedFocu
     if (gainedFocus == firstPhaseAmplitudeSpinBox->pointer()) emit highlightFirstPhaseAmplitude(true);
     if (gainedFocus == secondPhaseAmplitudeSpinBox->pointer()) emit highlightSecondPhaseAmplitude(true);
     if (gainedFocus == postTriggerDelaySpinBox->pointer()) emit highlightPostTriggerDelay(true);
-    if (gainedFocus == pulseTrainPeriodSpinBox) emit highlightPulseTrainPeriod(true);
+    if (gainedFocus == pulseTrainPeriodSpinBox->pointer()) emit highlightPulseTrainPeriod(true);
     if (gainedFocus == refractoryPeriodSpinBox->pointer()) emit highlightRefractoryPeriod(true);
     if (gainedFocus == preStimAmpSettleSpinBox->pointer()) emit highlightPreStimAmpSettle(true);
     if (gainedFocus == postStimAmpSettleSpinBox->pointer()) emit highlightPostStimAmpSettle(true);
@@ -688,7 +640,6 @@ void StimParamDialog::enableWidgets()
     pulseTrainPeriodLabel->setEnabled(enableStimCheckBox->isChecked() && pulseOrTrainComboBox->currentIndex() == PulseTrain);
     pulseTrainPeriodSpinBox->setEnabled(enableStimCheckBox->isChecked() && pulseOrTrainComboBox->currentIndex() == PulseTrain);
     pulseTrainFrequencyLabel->setEnabled(enableStimCheckBox->isChecked() && pulseOrTrainComboBox->currentIndex() == PulseTrain);
-    pulseTrainFrequencySpinBox->setEnabled(pulseTrainFrequencyLabel->isEnabled());
     refractoryPeriodLabel->setEnabled(enableStimCheckBox->isChecked());
     refractoryPeriodSpinBox->setEnabled(enableStimCheckBox->isChecked());
 
@@ -739,11 +690,9 @@ void StimParamDialog::enableWidgets()
 void StimParamDialog::calculateCharge()
 {
     // Calculate Qmin and Qmax.
-    const StimEdit::Grid grid{timestep, currentstep};
-    const auto p = grid.effective(pulseFromEditors());
-    double firstCharge = p[StimEdit::A1] * p[StimEdit::D1];
-    const double secondCharge = p[StimEdit::A2] * p[StimEdit::D2];
-    if (p[StimEdit::Shape] == Triphasic)
+    double firstCharge = (firstPhaseAmplitudeSpinBox->getTrueValue()) * (firstPhaseDurationSpinBox->getTrueValue());
+    double secondCharge = (secondPhaseAmplitudeSpinBox->getTrueValue()) * (secondPhaseDurationSpinBox->getTrueValue());
+    if (stimShapeComboBox->currentIndex() == Triphasic)
         firstCharge = firstCharge * 2;
     double Qmin = qMin(firstCharge, secondCharge);
     double Qmax = qMax(firstCharge, secondCharge);
@@ -796,10 +745,18 @@ void StimParamDialog::calculateCharge()
 // Calculate the frequency of the pulse train, given the user-selected period.
 void StimParamDialog::calculatePulseTrainFrequency()
 {
-    const StimEdit::Grid grid{timestep, currentstep};
-    const double period = grid.snap(StimEdit::Period, pulseTrainPeriodSpinBox->value());
-    QSignalBlocker guard(pulseTrainFrequencySpinBox);
-    pulseTrainFrequencySpinBox->setValue(StimEdit::reciprocal(period));
+    double frequency;
+    QString pulseTrainString = tr("Pulse Train Frequency: ");
+
+    if (pulseTrainPeriodSpinBox->getTrueValue() == 0.0) {
+        pulseTrainFrequencyLabel->setText(pulseTrainString + "-");
+    } else if (pulseTrainPeriodSpinBox->getTrueValue() < 1000.0) {
+        frequency = 1.0 / pulseTrainPeriodSpinBox->getTrueValue();
+        pulseTrainFrequencyLabel->setText(pulseTrainString + QString::number(frequency * 1.0e3, 'f', 2) + " kHz");
+    } else {
+        frequency = 1.0 / pulseTrainPeriodSpinBox->getTrueValue();
+        pulseTrainFrequencyLabel->setText(pulseTrainString + QString::number(frequency * 1.0e6, 'f', 2) + " Hz");
+    }
 }
 
 // Constrain postTriggerDelay's lowest possible value to the current value of preStimAmpSettle.
@@ -824,10 +781,15 @@ void StimParamDialog::constrainRefractoryPeriod()
 // Private slot that constrains pulseTrainPeriod's lowest possible value to the sum of the durations of active phases.
 void StimParamDialog::constrainPulseTrainPeriod()
 {
-    const auto p = pulseFromEditors();
-    const StimEdit::Grid grid{timestep, currentstep};
-    const double minimum = qMax(StimEdit::duration(p), StimEdit::duration(grid.effective(p)));
-    pulseTrainPeriodSpinBox->setMinimum(qMax(timestep, minimum));
+    double minimum;
+    if (stimShapeComboBox->currentIndex() == Biphasic) {
+        minimum = firstPhaseDurationSpinBox->getTrueValue() + secondPhaseDurationSpinBox->getTrueValue();
+    } else if (stimShapeComboBox->currentIndex() == BiphasicWithInterphaseDelay) {
+        minimum = firstPhaseDurationSpinBox->getTrueValue() + secondPhaseDurationSpinBox->getTrueValue() + interphaseDelaySpinBox->getTrueValue();
+    } else {
+        minimum = (2.0 * firstPhaseDurationSpinBox->getTrueValue()) + secondPhaseDurationSpinBox->getTrueValue();
+    }
+    pulseTrainPeriodSpinBox->setTrueMinimum(minimum);
 }
 
 void StimParamDialog::roundTimeInputs()
@@ -837,8 +799,7 @@ void StimParamDialog::roundTimeInputs()
     secondPhaseDurationSpinBox->roundValue();
     interphaseDelaySpinBox->roundValue();
     postTriggerDelaySpinBox->roundValue();
-    const StimEdit::Grid grid{timestep, currentstep};
-    pulseTrainPeriodSpinBox->setValue(grid.snap(StimEdit::Period, pulseTrainPeriodSpinBox->value()));
+    pulseTrainPeriodSpinBox->roundValue();
     refractoryPeriodSpinBox->roundValue();
     preStimAmpSettleSpinBox->roundValue();
     postStimAmpSettleSpinBox->roundValue();

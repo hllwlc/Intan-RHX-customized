@@ -268,7 +268,6 @@ private:
     QAction *saveSettingsAction;
     QAction *loadStimSettingsAction;
     QAction *saveStimSettingsAction;
-    QAction *stimMatrixAction = nullptr;
     QAction *exitAction;
 
     QAction *undoAction;

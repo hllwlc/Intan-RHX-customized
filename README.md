@@ -1,9 +1,5 @@
 # Intan-RHX
 
-**Customized branch · RHS stimulation** — [Stimulation Matrix 使用说明与界面截图](docs/stimulation-matrix.md)
-
-Build this branch to use the matrix, selective waveform templates, direct frequency input and scaled preview. The upstream binaries linked below do not include these changes.
-
 Intan RHX is free, powerful data acquisition software that displays and records electrophysiological signals from any Intan RHD or RHS system using an RHD USB interface board, RHD recording controller, or RHS stim/recording controller.
 
 The most recent binaries are available from the Intan website: https://intantech.com or here on GitHub under Releases:

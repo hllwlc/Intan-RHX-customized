@@ -35,7 +35,6 @@
 #include "autogroupdialog.h"
 #include "playbackfilepositiondialog.h"
 #include "ampsettledialog.h"
-#include "stimmatrixdialog.h"
 #include "chargerecoverydialog.h"
 #include "renamechanneldialog.h"
 #include "referenceselectdialog.h"
@@ -587,15 +586,6 @@ void ControlWindow::createActions()
 
     // Stimulation menu
     if (state->getControllerTypeEnum() == ControllerStimRecord) {
-        stimMatrixAction = new QAction(tr("Stimulation Matrix…"), this);
-        connect(stimMatrixAction, &QAction::triggered, this, [this] {
-            if (!StimMatrixDialog::available(state)) return;
-            StimMatrixDialog matrix(state, [this](Channel* channel) {
-                controllerInterface->uploadStimParameters(channel);
-            }, this);
-            matrix.exec();
-        });
-
         loadStimSettingsAction = new QAction(tr("Load Stimulation Settings"), this);
         connect(loadStimSettingsAction, SIGNAL(triggered()), this, SLOT(loadStimSettingsSlot()));
 
@@ -776,8 +766,6 @@ void ControlWindow::createMenus()
     if (state->getControllerTypeEnum() == ControllerStimRecord) {
         // Stimulation menu
         stimulationMenu = menuBar()->addMenu(tr("Stimulation"));
-        stimulationMenu->addAction(stimMatrixAction);
-        stimulationMenu->addSeparator();
         stimulationMenu->addAction(loadStimSettingsAction);
         stimulationMenu->addAction(saveStimSettingsAction);
         stimulationMenu->addSeparator();
@@ -950,7 +938,6 @@ void ControlWindow::updateForRun()
     changeBackgroundColorAction->setEnabled(false);
 
     if (state->getControllerTypeEnum() == ControllerStimRecord) {
-        stimMatrixAction->setEnabled(false);
         loadStimSettingsAction->setEnabled(false);
         saveStimSettingsAction->setEnabled(false);
         ampSettleSettingsAction->setEnabled(false);
@@ -1005,7 +992,6 @@ void ControlWindow::updateForLoad()
     changeBackgroundColorAction->setEnabled(false);
 
     if (state->getControllerTypeEnum() == ControllerStimRecord) {
-        stimMatrixAction->setEnabled(false);
         loadStimSettingsAction->setEnabled(false);
         saveStimSettingsAction->setEnabled(false);
         ampSettleSettingsAction->setEnabled(false);
@@ -1072,7 +1058,6 @@ void ControlWindow::updateForStop()
     changeBackgroundColorAction->setEnabled(true);
 
     if (state->getControllerTypeEnum() == ControllerStimRecord) {
-        stimMatrixAction->setEnabled(StimMatrixDialog::available(state));
         loadStimSettingsAction->setEnabled(true);
         saveStimSettingsAction->setEnabled(true);
         ampSettleSettingsAction->setEnabled(true);
@@ -2019,7 +2004,6 @@ void ControlWindow::updateMenus()
                 enableCopy = true;
             }
         }
-        stimMatrixAction->setEnabled(StimMatrixDialog::available(state));
         copyStimParametersAction->setEnabled(enableCopy);
     }
 

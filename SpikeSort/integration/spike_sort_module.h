@@ -23,7 +23,6 @@ class SorterModuleWindow;
 class SpikeSortModule : public QObject {
     Q_OBJECT
 public:
-    ~SpikeSortModule() override;
     static SpikeSortModule* instance();
     // 由 ControlWindow::createMenus() 调用，返回 “Spike Sort” 菜单项。
     static QAction* menuAction(ControllerInterface* ci, SystemState* state, QWidget* parent);

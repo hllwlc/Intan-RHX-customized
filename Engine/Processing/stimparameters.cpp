@@ -296,35 +296,25 @@ void StimParameters::populateParametersFrom(StimParameters *originalStimParamete
 }
 
 
-// These constraints are independent of the pulse being edited. A staged waveform
-// can be checked against them without modifying any live StateItem.
-QString StimParameters::validateAmplifierTiming() const
-{
-    if (getSignalType() != AmplifierSignal) return {};
-    // PostTriggerDelay cannot be less than PreStimAmpSettle
-    if (postTriggerDelay->getValue() < preStimAmpSettle->getValue())
-        return "PostTriggerDelayMicroseconds cannot be less than PreStimAmpSettleMicroseconds";
-
-    // PostStimChargeRecovOff cannot be less than PostStimChargeRecovOn
-    if (postStimChargeRecovOff->getValue() < postStimChargeRecovOn->getValue())
-        return "PostStimChargeRecovOffMicroseconds cannot be less than PostStimChargeRecovOnMicroseconds";
-
-    // RefractoryPeriod cannot be less than PostStimAmpSettle OR PostStimChargeRecovOff
-    if (refractoryPeriod->getValue() < postStimAmpSettle->getValue())
-        return "RefractoryPeriodMicroseconds cannot be less than PostStimAmpSettleMicroseconds";
-    if (refractoryPeriod->getValue() < postStimChargeRecovOff->getValue())
-        return "RefractoryPeriodMicroseconds cannot be less than PostStimChargeRecovOffMicroseconds";
-
-    return {};
-}
-
 QString StimParameters::validate()
 {
     double stimDuration = 0;
 
     switch (getSignalType()) {
     case AmplifierSignal:
-        if (const auto timing = validateAmplifierTiming(); !timing.isEmpty()) return timing;
+        // PostTriggerDelay cannot be less than PreStimAmpSettle
+        if (postTriggerDelay->getValue() < preStimAmpSettle->getValue())
+            return "PostTriggerDelayMicroseconds cannot be less than PreStimAmpSettleMicroseconds";
+
+        // PostStimChargeRecovOff cannot be less than PostStimChargeRecovOn
+        if (postStimChargeRecovOff->getValue() < postStimChargeRecovOn->getValue())
+            return "PostStimChargeRecovOffMicroseconds cannot be less than PostStimChargeRecovOnMicroseconds";
+
+        // RefractoryPeriod cannot be less than PostStimAmpSettle OR PostStimChargeRecovOff
+        if (refractoryPeriod->getValue() < postStimAmpSettle->getValue())
+            return "RefractoryPeriodMicroseconds cannot be less than PostStimAmpSettleMicroseconds";
+        if (refractoryPeriod->getValue() < postStimChargeRecovOff->getValue())
+            return "RefractoryPeriodMicroseconds cannot be less than PostStimChargeRecovOffMicroseconds";
 
         // PulseTrainPeriod cannot be less than stimDuration (which depends on Shape)
         // Biphasic: stimDuration = FirstPhaseDuration + SecondPhaseDuration
@@ -336,8 +326,7 @@ QString StimParameters::validate()
             stimDuration = firstPhaseDuration->getValue() + interphaseDelay->getValue() + secondPhaseDuration->getValue();
         else
             stimDuration = 2.0 * firstPhaseDuration->getValue() + secondPhaseDuration->getValue();
-        // Allow only floating-point noise when summing fractional microsecond samples.
-        if (pulseTrainPeriod->getValue() + 1e-8 < stimDuration)
+        if (pulseTrainPeriod->getValue() < stimDuration)
             return "PulseTrainPeriodMicroseconds cannot be less than total pulse duration (sum of all phases used for this Shape)";
         break;
 

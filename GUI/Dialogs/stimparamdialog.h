@@ -36,7 +36,6 @@
 #include "systemstate.h"
 #include "stimfigure.h"
 #include "smartspinbox.h"
-#include "stimwaveform.h"
 
 class QDialogButtonBox;
 class QWidget;
@@ -47,7 +46,6 @@ class QLabel;
 class QCheckBox;
 class CurrentSpinBox;
 class StimFigure;
-class StimPulsePreview;
 
 class StimParamDialog : public QDialog
 {
@@ -71,9 +69,6 @@ private:
 
     QDialogButtonBox *buttonBox;
     StimFigure *stimFigure;
-    StimPulsePreview *scaledPreview;
-    StimEdit::Pulse pulseFromEditors() const;
-    void updateScaledPreview();
 
     StimParameters *parameters;
 
@@ -109,8 +104,7 @@ private:
     QLabel *pulseOrTrainLabel;
     QSpinBox *numberOfStimPulsesSpinBox;
     QLabel *numberOfStimPulsesLabel;
-    QDoubleSpinBox *pulseTrainPeriodSpinBox;
-    QDoubleSpinBox *pulseTrainFrequencySpinBox;
+    TimeSpinBox *pulseTrainPeriodSpinBox;
     QLabel *pulseTrainPeriodLabel;
     QLabel *pulseTrainFrequencyLabel;
     TimeSpinBox *refractoryPeriodSpinBox;
