@@ -290,6 +290,7 @@ win32: {
     LIBS += -L$$PWD/libraries/Windows/ -ldelayimp # Microsoft's Delay Import library
     QMAKE_LFLAGS += /DELAYLOAD:okFrontPanel.dll # Use delayimp to only load okFrontPanel.dll when necessary,
                                             # so we can give an error message when okFrontPanel.dll is missing
+    RC_ICONS = $$PWD/images/intan-rhx.ico # 应用图标（Intan 标志，多尺寸），编进 exe 的 Win32 资源
 }
 
 # Mac
