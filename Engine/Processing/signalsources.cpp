@@ -38,7 +38,12 @@
 SignalGroup::SignalGroup(const QString &name_, const QString &prefix_, SystemState* state_, bool enabled_) :
     manualDelayEnabled(nullptr),
     manualDelay(nullptr),
+    auxDigOutEnabled(nullptr),
+    auxDigOutChannel(nullptr),
     prefix(nullptr),
+    numAmpChannels(nullptr),
+    numAuxChannels(nullptr),
+    numVddChannels(nullptr),
     state(state_),
     name(name_),
     enabled(enabled_)
@@ -126,9 +131,10 @@ void SignalGroup::removeAllChannels()
         if (signalChannels[i]) delete signalChannels[i];
     }
     signalChannels.clear();
-    numAmpChannels->setValue(0);
-    numAuxChannels->setValue(0);
-    numVddChannels->setValue(0);
+    // Board I/O groups have no headstage counters, including in RHS demo sessions.
+    if (numAmpChannels) numAmpChannels->setValue(0);
+    if (numAuxChannels) numAuxChannels->setValue(0);
+    if (numVddChannels) numVddChannels->setValue(0);
 }
 
 Channel* SignalGroup::channelByCustomName(const QString& customName) const

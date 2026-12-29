@@ -69,6 +69,7 @@ class StimParameters
 public:
     StimParameters(SingleItemList &hList_, SystemState *state_, SignalType signalType_);
     QString validate();
+    QString validateAmplifierTiming() const;
 
     void populateParametersFrom(StimParameters* originalStimParameters);
     SignalType getSignalType() const { return signalType; }

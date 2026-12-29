@@ -14,6 +14,9 @@ SpikeSortModule* SpikeSortModule::inst_ = nullptr;
 
 SpikeSortModule::SpikeSortModule(QObject* parent) : QObject(parent) {}
 
+// Destroy the unique_ptr where SorterDataThread is a complete type.
+SpikeSortModule::~SpikeSortModule() = default;
+
 SpikeSortModule* SpikeSortModule::instance() {
     if (!inst_) inst_ = new SpikeSortModule();
     return inst_;

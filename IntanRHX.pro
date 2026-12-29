@@ -62,6 +62,7 @@ SOURCES += main.cpp \
     Engine/Processing/softwarereferenceprocessor.cpp \
     Engine/Processing/stateitem.cpp \
     Engine/Processing/stimparameters.cpp \
+    Engine/Processing/stimwaveform.cpp \
     Engine/Processing/stimparametersclipboard.cpp \
     Engine/Processing/systemstate.cpp \
     Engine/Processing/tcpcommunicator.cpp \
@@ -100,6 +101,7 @@ SOURCES += main.cpp \
     GUI/Dialogs/spikesortingdialog.cpp \
     GUI/Dialogs/startupdialog.cpp \
     GUI/Dialogs/stimparamdialog.cpp \
+    GUI/Dialogs/stimmatrixdialog.cpp \
     GUI/Dialogs/triggerrecorddialog.cpp \
     GUI/Dialogs/waveformselectdialog.cpp \
     GUI/Widgets/abstractfigure.cpp \
@@ -128,6 +130,7 @@ SOURCES += main.cpp \
     GUI/Widgets/spikeplot.cpp \
     GUI/Widgets/statusbars.cpp \
     GUI/Widgets/stimfigure.cpp \
+    GUI/Widgets/stimpulsepreview.cpp \
     GUI/Widgets/tcpdisplay.cpp \
     GUI/Widgets/testcontrolpanel.cpp \
     GUI/Widgets/voltagespinbox.cpp \
@@ -182,6 +185,7 @@ HEADERS += \
     Engine/Processing/softwarereferenceprocessor.h \
     Engine/Processing/stateitem.h \
     Engine/Processing/stimparameters.h \
+    Engine/Processing/stimwaveform.h \
     Engine/Processing/stimparametersclipboard.h \
     Engine/Processing/systemstate.h \
     Engine/Processing/tcpcommunicator.h \
@@ -220,6 +224,7 @@ HEADERS += \
     GUI/Dialogs/spikesortingdialog.h \
     GUI/Dialogs/startupdialog.h \
     GUI/Dialogs/stimparamdialog.h \
+    GUI/Dialogs/stimmatrixdialog.h \
     GUI/Dialogs/triggerrecorddialog.h \
     GUI/Dialogs/waveformselectdialog.h \
     GUI/Widgets/abstractfigure.h \
@@ -248,6 +253,7 @@ HEADERS += \
     GUI/Widgets/spikeplot.h \
     GUI/Widgets/statusbars.h \
     GUI/Widgets/stimfigure.h \
+    GUI/Widgets/stimpulsepreview.h \
     GUI/Widgets/tcpdisplay.h \
     GUI/Widgets/testcontrolpanel.h \
     GUI/Widgets/voltagespinbox.h \
@@ -310,3 +316,13 @@ unix:!macx: {
 
 # SpikeSort 实时分选模块（自包含文件夹，详见 SpikeSort/spike_sort.pri）
 include($$PWD/SpikeSort/spike_sort.pri)
+
+# Optional offscreen regression suite using RHS synthetic channels only.
+contains(CONFIG, stim_tests) {
+    QT += testlib
+    CONFIG += console testcase
+    CONFIG -= app_bundle
+    TARGET = tst_stimulation
+    SOURCES -= main.cpp
+    SOURCES += tests/tst_stimulation.cpp
+}
