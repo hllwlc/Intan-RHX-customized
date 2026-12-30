@@ -49,6 +49,8 @@ public:
     explicit CommandParser(SystemState *state_, ControllerInterface *controllerInterface_, QObject *parent = nullptr);
     ControlWindow *controlWindow;
 
+    bool hasPendingWork() const { return !deferred.empty() || deferredCommandActive; }
+
 signals:
     void updateGUIFromState();
     void TCPReturnSignal(QString result);
@@ -76,6 +78,7 @@ private:
 
     bool defer(bool startsBoard, std::function<void()> command);
     void runDeferred();
+    void runExclusively(const std::function<void()>& command);
     void setCommand(const QString& parameter, const QString& value);
     void executeCommand(const QString& action);
     void executeCommandWithParameter(const QString& action, const QString& parameter);

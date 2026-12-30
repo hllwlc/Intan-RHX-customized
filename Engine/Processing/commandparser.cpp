@@ -54,15 +54,25 @@ bool CommandParser::defer(bool startsBoard, std::function<void()> command)
 
 void CommandParser::runDeferred()
 {
+    if (state->closing) deferred.clear();
     const bool finishing = state->controllerBusy && !state->running;
     if (deferred.empty() || finishing || deferredCommandActive) return;
     const auto [startsBoard, command] = std::move(deferred.front());
     deferred.pop_front();
+    if (!startsBoard) {
+        runExclusively(command);
+        return;
+    }
     // A command that starts the board returns only when it has stopped; those behind it are meant for the running board.
-    if (startsBoard && !deferred.empty()) QTimer::singleShot(0, this, &CommandParser::runDeferred);
-    deferredCommandActive = !startsBoard;   // Others may process events while they work: nothing may overtake them.
+    if (!deferred.empty()) QTimer::singleShot(0, this, &CommandParser::runDeferred);
     command();
-    if (startsBoard) return;
+}
+
+// Uploading settings and measuring impedances process events while they work: commands that arrive then have to wait.
+void CommandParser::runExclusively(const std::function<void()>& command)
+{
+    deferredCommandActive = true;
+    command();
     deferredCommandActive = false;
     if (!deferred.empty()) QTimer::singleShot(0, this, &CommandParser::runDeferred);
 }
@@ -81,16 +91,15 @@ void CommandParser::setCommandSlot(QString parameter, QString value)
 
 void CommandParser::executeCommandSlot(QString action)
 {
-    if (!defer(false, [this, action] { executeCommand(action); })) executeCommand(action);
+    const auto command = [this, action] { executeCommand(action); };
+    if (!defer(false, command)) runExclusively(command);
 }
 
 void CommandParser::executeCommandWithParameterSlot(QString action, QString parameter)
 {
-    // Stimulation triggers must never wait.
-    if (action.toLower().startsWith("manualstimtrigger") ||
-        !defer(false, [this, action, parameter] { executeCommandWithParameter(action, parameter); })) {
-        executeCommandWithParameter(action, parameter);
-    }
+    const auto command = [this, action, parameter] { executeCommandWithParameter(action, parameter); };
+    if (action.toLower().startsWith("manualstimtrigger")) command();    // Stimulation triggers must never wait.
+    else if (!defer(false, command)) runExclusively(command);
 }
 
 // Return a pointer to a Channel given a channel name in parameter.  If parameter doesn't fit any channel,

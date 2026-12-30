@@ -847,7 +847,7 @@ void ControlWindow::updateFromState()
     }
 
     // Update widgets to reflect filename's status.
-    if (!state->running && !state->recording) {
+    if (!state->running && !state->recording && !state->controllerBusy) {
         updateForFilename(state->filename->isValid());
     }
 
@@ -1499,7 +1499,9 @@ void ControlWindow::triggeredRecordControllerSlot()
 // run that uses a digital or analog trigger.
 void ControlWindow::sorterTriggeredRecordSlot()
 {
-    if (state->running || state->controllerBusy || overwriteWarning())
+    // The command below must be carried out at once: queued, it would start an ordinary digital or analog trigger run.
+    auto idle = [this] { return !state->running && !state->controllerBusy && !parser->hasPendingWork(); };
+    if (!idle() || overwriteWarning() || !idle())   // The warning is a dialog; things may have changed meanwhile.
         return;
     emit setDataFileReaderLive(false);
     SystemState* s = state;    // This window may be closed (and deleted) before the run ends; SystemState is not.

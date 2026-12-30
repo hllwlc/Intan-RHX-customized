@@ -204,7 +204,6 @@ void SingleChannelPanel::refresh_units() {
     for (const auto& u : units) if (u.uid > 0) scale = std::max(scale, 1.5f * std::fabs(u.peak_uv));
     if (units.size() == 1 && units.front().uid <= 0) scale = std::max(scale, 1.5f * std::fabs(units.front().peak_uv));
     scale = nice_scale(scale);
-    unit_scroll_->setVisible(!units.empty());  // 没有放电时把地方让给上面的图
     for (const auto& u : units) {
         auto& card = cards_[u.uid];
         if (!card) {
@@ -223,9 +222,9 @@ void SingleChannelPanel::refresh_units() {
 }
 
 void SingleChannelPanel::refresh() {
-    // 小屏又打开了设置时，窗口里剩下的高度放不下整页：先收起单元卡，把地方留给波形，收起设置就回来。
+    // 没有放电时把单元卡的地方让给上面的图。小屏又打开了设置、放不下整页时也先收起单元卡，保住波形。
     constexpr int kEnoughForCards = 480;
-    unit_scroll_->setVisible(window()->height() - mapTo(window(), QPoint(0, 0)).y() >= kEnoughForCards);
+    unit_scroll_->setVisible(!cards_.empty() && window()->height() - mapTo(window(), QPoint(0, 0)).y() >= kEnoughForCards);
     scope_->set_data(state_->scope(channel_, 15000));
     if (mid_.isValid() && mid_.elapsed() < 200) return;
     mid_.restart();
