@@ -205,7 +205,7 @@ void OverlayPlot::paintEvent(QPaintEvent*) {
         const double age = std::max(0.0, (now_ - w.timestamp) / fs_);
         QColor c = theme::unit_color(w.unit_id);
         c.setAlpha(static_cast<int>(26 + 170 * std::exp(-age / 1.2)));
-        p.setPen(QPen(c, 1));
+        p.setPen(QPen(c, devicePixelRatioF() > 1.0 ? 0 : 1));  // 高分屏上用单像素细线，画得快得多
         QPolygonF poly;
         poly.reserve(static_cast<int>(W));
         for (size_t i = 0; i < W; ++i) poly << QPointF(xof(static_cast<double>(i)), yof(w.waveform[i]));

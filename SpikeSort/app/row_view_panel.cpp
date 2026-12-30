@@ -330,6 +330,13 @@ void RowViewPanel::apply_filter() {
 }
 
 void RowViewPanel::refresh() {
+    // 看得见的几行轮流画，每次只画一两行、约 0.2 秒轮完一圈：一起画会让界面（和跑在界面线程上的采集）停顿太久。
+    const QRect view(0, scroll_->verticalScrollBar()->value(), scroll_->viewport()->width(), scroll_->viewport()->height());
+    std::vector<size_t> seen;
+    for (size_t i = 0; i < shown_.size(); ++i)
+        if (rows_[i]->height() == 0 || rows_[i]->geometry().intersects(view)) seen.push_back(i);
+    for (size_t k = 0; k < (seen.size() + 4) / 5; ++k) rows_[seen[turn_++ % seen.size()]]->refresh(*state_);
+
     if (timer_.isValid() && timer_.elapsed() < 180) return;
     timer_.restart();
     if (auto names = state_->channel_names(); names != names_) {  // 换了头台，旧的点选作废
@@ -344,10 +351,6 @@ void RowViewPanel::refresh() {
     grid_dims(static_cast<int>(names_.size()), cols, rows);
     heat_card_->set_note(QStringLiteral("%1 道 · 颜色为发放率").arg(names_.size()));
     heatmap_->refresh();
-    // 只算看得见的几行
-    const QRect view(0, scroll_->verticalScrollBar()->value(), scroll_->viewport()->width(), scroll_->viewport()->height());
-    for (size_t i = 0; i < shown_.size(); ++i)
-        if (rows_[i]->geometry().intersects(view) || rows_[i]->height() == 0) rows_[i]->refresh(*state_);
 }
 
 }  // namespace app

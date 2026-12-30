@@ -113,6 +113,7 @@ private:
     std::vector<int> picked_, starred_, shown_;
     std::vector<std::string> names_;
     QElapsedTimer timer_, rank_timer_;
+    size_t turn_ = 0;  // 轮到哪一行刷新
 };
 
 }  // namespace app
