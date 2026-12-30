@@ -233,9 +233,12 @@ void ArrayScene::draw_depth_scale(QPainter& p, float gx, float gz) {
         const QString name = QStringLiteral("丝 ") + QString::fromStdString(shank_names_[i]);
         const QRectF box(at.x() - 30, at.y() - 19, 60, 15);
         bool clash = false;
-        for (const auto& u : used) clash = clash || u.adjusted(12, 0, -12, 0).intersects(box.adjusted(12, 0, -12, 0));
+        for (const auto& u : used) clash = clash || u.adjusted(8, 0, -8, 0).intersects(box.adjusted(8, 0, -8, 0));
         if (clash) continue;
         used.push_back(box);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(8, 20, 33, 170));
+        p.drawRoundedRect(box.adjusted(10, 0, -10, 1), 3, 3);
         p.setPen(QColor("#c4e6ef"));
         p.drawText(box, Qt::AlignCenter, name);
     }
@@ -310,7 +313,6 @@ void ArrayScene::paintEvent(QPaintEvent*) {
             p.setPen(QPen(QColor(190, 228, 238, 130), 1.2));
             p.drawPolyline(line);
         }
-        draw_depth_scale(p, gx, gz);
     }
 
     // 由远到近画，近的盖住远的。
@@ -371,6 +373,7 @@ void ArrayScene::paintEvent(QPaintEvent*) {
         }
     }
 
+    if (deep_) draw_depth_scale(p, gx, gz);
     for (const auto& q : boards_) {  // 端口字母写在板的前沿外侧，垫一小块底色，不会被柱子埋掉
         const auto at = project(static_cast<float>(q.area.left()), 0, static_cast<float>(q.area.top()));
         const int px = std::clamp(static_cast<int>(0.07f * at.scale), 13, 22);
