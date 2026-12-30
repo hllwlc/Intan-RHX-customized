@@ -44,7 +44,12 @@ IntanFileSaveManager::~IntanFileSaveManager()
 
 bool IntanFileSaveManager::openAllSaveFiles()
 {
-    dateTimeStamp = getDateTimeStamp();
+    if (state->createNewDirectory->getValue() && subdirName.isEmpty()) {
+        dateTimeStamp = getDateTimeStamp(state->filename->getFullFilename());   // New directory
+    } else {
+        const QString directory = state->createNewDirectory->getValue() ? state->filename->getPath() + "/" + subdirName : state->filename->getPath();
+        dateTimeStamp = getDateTimeStamp(directory + "/" + state->filename->getBaseFilename(), intanFileExtension());
+    }
     state->filename->setTimestamp(dateTimeStamp.mid(1)); // Ignore first character, which is an underscore
     int bufferSize = calculateBufferSize(state);
 

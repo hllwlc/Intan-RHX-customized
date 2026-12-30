@@ -30,6 +30,7 @@
 #ifndef WAVEFORMPROCESSORTHREAD_H
 #define WAVEFORMPROCESSORTHREAD_H
 
+#include <atomic>
 #include <QObject>
 #include <QThread>
 #include <vector>
@@ -50,6 +51,7 @@ public:
     void startRunning(int numDataStreams_);
     void stopRunning();
     void finishRunning();   // Stop after processing everything that is already in the USB FIFO.
+    bool tailWasLost() const { return tailLost; }   // finishRunning() had to give up because nobody made room.
     bool isActive() const;
     void close();
 
@@ -69,10 +71,11 @@ private:
 
     XPUController* xpuController;
 
-    volatile bool keepGoing;
-    volatile bool finishing = false;
-    volatile bool running;
-    volatile bool stopThread;
+    enum class Mode { Stopped, Running, Finishing };
+    std::atomic<Mode> mode{Mode::Stopped};
+    std::atomic<bool> running{false};
+    std::atomic<bool> stopThread{false};
+    std::atomic<bool> tailLost{false};
 };
 
 #endif // WAVEFORMPROCESSORTHREAD_H

@@ -192,6 +192,7 @@ public:
     // True until the last data of a run have been written and all threads are idle, i.e. for some time after running has
     // become false.  Nothing may start a new run or touch the FIFOs before that.
     std::atomic<bool> controllerBusy{false};
+    std::atomic<bool> closing{false};   // The main window is about to close: do not start another run.
     // SpikeSort 模块的放电触发：armed 时录盘线程按 sorterTriggers 里的时刻开录，不看数字/模拟触发通道。
     std::atomic<bool> sorterTriggerArmed{false};
     SorterTriggerQueue sorterTriggers;

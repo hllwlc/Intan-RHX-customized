@@ -109,6 +109,7 @@ public slots:
     void updateStatusBar(QString text) { statusBarLabel->setText(text); }
     void queueErrorMessage(QString errorMessage) { queuedErrorMessage = errorMessage; }
     void stopAndReportAnyErrors();
+    void closeIfRequested();
     void group() { multiColumnDisplay->group(); }
     void ungroup() { multiColumnDisplay->ungroup(); }
     void renameChannel();

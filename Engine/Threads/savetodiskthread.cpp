@@ -94,11 +94,6 @@ void SaveToDiskThread::run()
     updateTriggerWaveformPointers();
 
     while (!stopThread) {
-        digitalTrigger = state->triggerSource->getValue().left(3).toUpper() == "DIG";
-        triggerChannel = (int) state->triggerSource->getNumericValue();
-        triggerOnHigh = state->triggerPolarity->getValue() == "High";
-        analogTriggerThreshold = state->triggerAnalogVoltageThreshold->getValue();
-
         bool isRecording = false;
 
         totalRecordedSamples = 0;
@@ -107,7 +102,6 @@ void SaveToDiskThread::run()
 
         int64_t blocksWritten = 0;
         qint64 sorterTimeStampOffset = 0;
-        const bool sorterRun = state->sorterTriggerArmed;
 
         double glitchIgnoreInSeconds = 0.2;     // time period following trigger in which glitches in trigger are ignored
         int glitchThreshold = ceil(glitchIgnoreInSeconds * state->sampleRate->getNumericValue());
@@ -117,6 +111,14 @@ void SaveToDiskThread::run()
 
         if (keepGoing) {
             phase = Phase::Running;
+            // Read once keepGoing is set, i.e. when everything about this run has been decided.
+            digitalTrigger = state->triggerSource->getValue().left(3).toUpper() == "DIG";
+            triggerChannel = (int) state->triggerSource->getNumericValue();
+            triggerOnHigh = state->triggerPolarity->getValue() == "High";
+            analogTriggerThreshold = state->triggerAnalogVoltageThreshold->getValue();
+            sorterRun = state->sorterTriggerArmed;
+            bool triggered = false;     // In a trigger, or in the pause after one.  The stop command clears state->triggered.
+            writeErrorReported = false;
             int triggerBeginCounter = 0;    // used to ignore glitches shortly after trigger is activated
             int triggerEndCounter = 0;      // used to time postTriggerBuffer
             int triggerEndSamples = ceil(state->postTriggerBuffer->getValue() * state->sampleRate->getNumericValue());
@@ -125,7 +127,7 @@ void SaveToDiskThread::run()
 //            workTimer.start();
 //            reportTimer.start();
             statusBarUpdateTimer.start();
-            needsData = sorterRun;
+            needsData = sorterRun || state->recording;
             // After a stop request, keep going until everything already in the FIFO is on disk; otherwise a slow drive would
             // cost the last part of the recording, or a burst that the sorter has already reported.
             while (!stopThread) {
@@ -146,7 +148,7 @@ void SaveToDiskThread::run()
                         keepGoing = false;  // Go idle; ending the thread would leave ControllerInterface with a deleted object and crash the next run.
                         break;
                     } else {
-                        isRecording = needsData = true;
+                        isRecording = true;
                         totalRecordedSamples = 0;
                         totalSamplesInFile = 0;
                         // totalBytesWritten = 0;
@@ -158,8 +160,7 @@ void SaveToDiskThread::run()
                 if (waveformFifo->requestReadNewData(WaveformFifo::ReaderDisk, NumSamples, lastRead)) {
                     blocksWritten++;
                     // The stop command clears triggerSet, but bursts reported before it still have to be recorded.
-                    const bool waiting = state->triggerSet || (sorterRun && !state->running && !isRecording);
-                    if (waiting && !state->triggered) {
+                    if (!isRecording && !triggered && (sorterRun || state->triggerSet)) {
 
                         // Watch for trigger begin event.
                         setStatusBarWaitForTrigger();
@@ -171,7 +172,8 @@ void SaveToDiskThread::run()
                             if (state->playTriggerSound->getValue()) {
                                 emit triggerStart();
                             }
-                            state->triggered = true;
+                            triggered = needsData = true;
+                            state->triggered = state->running.load();
                             state->triggerSet = false;
                             state->recording = state->running.load();
                             SaveFile::takeWriteFailure();
@@ -183,7 +185,7 @@ void SaveToDiskThread::run()
                                 waveformFifo->freeOldData(WaveformFifo::ReaderDisk);
                                 break;
                             } else {
-                                isRecording = needsData = true;
+                                isRecording = true;
                                 triggerBeginCounter = (std::max)(0, -triggerTimeIndex);
                                 triggerEndCounter = 0;
                                 totalRecordedSamples = 0;
@@ -191,8 +193,9 @@ void SaveToDiskThread::run()
                                 // totalBytesWritten = 0;
                                 bytesPerMinute = saveManager->bytesPerMinute();
 
-                                // The trigger itself may be older than the memory of the FIFO, so do not look it up there.
-                                const uint32_t triggerTimeStamp = waveformFifo->getTimeStamp(WaveformFifo::ReaderDisk, 0) + (uint32_t) triggerTimeIndex;
+                                // A late sorter trigger may be older than the memory of the FIFO, so do not look it up there.
+                                const uint32_t triggerTimeStamp = waveformFifo->getTimeStamp(WaveformFifo::ReaderDisk, (std::max)(0, triggerTimeIndex)) +
+                                        (uint32_t) (std::min)(0, triggerTimeIndex);
                                 saveManager->setTimeStampOffset(triggerTimeStamp);
                                 if (sorterRun) {
                                     sorterTimeStampOffset = (qint32) triggerTimeStamp;
@@ -236,7 +239,7 @@ void SaveToDiskThread::run()
                             statusBarUpdateTimer.restart();
                         }
 
-                        if (state->triggered) {     // A trigger has been found and we are recording
+                        if (triggered) {     // A trigger has been found and we are recording
                             if (triggerEndCounter == 0) {   // No end trigger has yet been found
                                 triggerBeginCounter += NumSamples;
                                 if (triggerBeginCounter > glitchThreshold) {
@@ -289,7 +292,7 @@ void SaveToDiskThread::run()
                                     } else {
                                         totalSamplesInFile = 0;
                                         bytesPerMinute = saveManager->bytesPerMinute();
-                                        if (sorterRun && state->triggered) {
+                                        if (sorterRun && triggered) {
                                             emit sorterTriggerRecorded(sorterTimeStampOffset, saveManager->saveFileDateTimeStamp(), false);
                                         }
                                     }
@@ -297,12 +300,12 @@ void SaveToDiskThread::run()
                             }
                         }
 
-                    } else if (state->triggered && !state->triggerSet) {   // Ignore glitches immediately after trigger end.
+                    } else if (triggered) {   // Ignore glitches immediately after trigger end.
                         triggerEndCounter += NumSamples;
                         if (triggerEndCounter > triggerEndSamples + glitchThreshold) {  // Retriggered
 //                            cout << "RETRIGGERED" << endl;
-                            state->triggered = false;
-                            state->triggerSet = true;
+                            triggered = state->triggered = false;
+                            state->triggerSet = state->running.load();
                             triggerEndCounter = 0;
                         }
                     }
@@ -410,7 +413,7 @@ bool SaveToDiskThread::isActive() const
 // Returns NoTrigger if no trigger is found in numSamples; negative if the SpikeSort module reports a burst that began earlier.
 int SaveToDiskThread::findTrigger(int numSamples, FindTriggerMode mode)
 {
-    if (state->sorterTriggerArmed) {    // Trigger supplied by the SpikeSort module
+    if (sorterRun) {    // Trigger supplied by the SpikeSort module
         const uint32_t blockStart = waveformFifo->getTimeStamp(WaveformFifo::ReaderDisk, 0);
         return mode == FindTriggerBegin ? state->sorterTriggers.findBegin(blockStart, numSamples)
                                         : state->sorterTriggers.findEnd(blockStart, numSamples);
@@ -503,7 +506,7 @@ void SaveToDiskThread::setStatusBarRecording(double bytesPerMinute, const QStrin
 
 void SaveToDiskThread::setStatusBarWaitForTrigger()
 {
-    if (state->sorterTriggerArmed) {
+    if (sorterRun) {
         emit setStatusBar(tr("Waiting for Spike Sort to detect activity..."));
         emit setTimeLabel("00:00:00");
         return;

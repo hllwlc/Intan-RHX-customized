@@ -153,6 +153,7 @@ signals:
     void setTimeLabel(QString text);
     void setTopStatusLabel(QString text);
     void haveStopped();
+    void becameIdle();  // All data of a run have been written; the board may be started or rescanned again.
     void setHardwareFifoStatus(double percentFull);
     void cpuLoadPercent(double percent);
     void TCPErrorMessage(QString errorMessage);

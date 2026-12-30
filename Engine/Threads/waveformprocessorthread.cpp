@@ -47,10 +47,7 @@ WaveformProcessorThread::WaveformProcessorThread(SystemState* state_, int numDat
     usbFifo(usbFifo_),
     waveformFifo(waveformFifo_),
     numDataStreams(numDataStreams_),
-    xpuController(xpuController_),
-    keepGoing(false),
-    running(false),
-    stopThread(false)
+    xpuController(xpuController_)
 {
     cpuLoadHistory.resize(20, 0.0);
 }
@@ -71,7 +68,7 @@ void WaveformProcessorThread::run()
 
         fill(cpuLoadHistory.begin(), cpuLoadHistory.end(), 0.0);
 
-        if (keepGoing) {
+        if (mode == Mode::Running) {
             running = true;
             firstTime = true;
             softwareRefInfoUpdated = false;
@@ -85,7 +82,7 @@ void WaveformProcessorThread::run()
             // Determine how many microseconds of data one block represents.
 //            float oneBlockus = (numSamples / sampleRate) * 1e6;
 
-            while (!stopThread && (keepGoing || (finishing && usbFifo->dataAvailable(numUsbWords)))) {
+            while (!stopThread && (mode == Mode::Running || (mode == Mode::Finishing && usbFifo->dataAvailable(numUsbWords)))) {
                 // workTimer.restart();
 
                 if (!softwareRefInfoUpdated) {
@@ -110,13 +107,14 @@ void WaveformProcessorThread::run()
                     waitTimer.start();
                     while (!haveSpace && !stopThread) {
                         // After a stop request nobody but a still-working disk thread makes room; do not wait forever.
-                        if (keepGoing) waitTimer.start();
+                        if (mode == Mode::Stopped) break;
+                        if (mode == Mode::Running) waitTimer.start();
                         else if (waitTimer.elapsed() > MaxWaitForSpaceMsec) break;
                         usleep(100);
                         haveSpace = waveformFifo->requestWriteSpace(NumBlocks);
                     }
                     if (!haveSpace) {
-                        std::cerr << "WaveformProcessorThread: waveform buffer stayed full after stop; discarding the rest." << '\n';
+                        tailLost = mode == Mode::Finishing;
                         usbFifo->freeData();
                         break;
                     }
@@ -268,24 +266,23 @@ void WaveformProcessorThread::run()
 void WaveformProcessorThread::startRunning(int numDataStreams_)
 {
     numDataStreams = numDataStreams_;
-    finishing = false;
-    keepGoing = true;
+    tailLost = false;
+    mode = Mode::Running;
 }
 
 void WaveformProcessorThread::stopRunning()
 {
-    keepGoing = false;
+    mode = Mode::Stopped;
 }
 
 void WaveformProcessorThread::finishRunning()
 {
-    finishing = true;   // Before keepGoing: the loop looks at keepGoing first.
-    keepGoing = false;
+    mode = Mode::Finishing;
 }
 
 void WaveformProcessorThread::close()
 {
-    keepGoing = false;
+    mode = Mode::Stopped;
     stopThread = true;
 }
 

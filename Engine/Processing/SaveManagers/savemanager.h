@@ -86,7 +86,8 @@ protected:
     SaveFile* liveNotesFile;
     QString liveNotesFileName;
 
-    static QString getDateTimeStamp();
+    // Current date and time, moved on if pathPrefix + stamp + pathSuffix already exists.
+    static QString getDateTimeStamp(const QString& pathPrefix = QString(), const QString& pathSuffix = QString());
     void getAllWaveformPointers();
     QString intanFileExtension() const;
 

@@ -996,6 +996,12 @@ void ControllerInterface::runController()
     }
     QThread::usleep(1000); // Pause briefly to make sure tail end of data gets through saveToDiskThread before it is also destroyed
 
+    if (waveformProcessorThread->tailWasLost()) {
+        emit saveToDiskThread->error(tr("<b>The last part of the recording is missing / 录音最后一小段没有写下来</b>"
+                                        "<p>The drive was too slow and all buffers were full when recording stopped.</p>"
+                                        "<p>硬盘写得太慢，停止时缓冲已经满了，最后几秒数据没能写进去。请换更快的盘再录。</p>"));
+    }
+
     saveToDiskThread->stopRunning();
     while (saveToDiskThread->isActive()) {
         qApp->processEvents();
@@ -1013,6 +1019,7 @@ void ControllerInterface::runController()
     state->sorterTriggers.stop();
     state->controllerBusy = false;
     emit haveStopped();
+    emit becameIdle();
 }
 
 void ControllerInterface::runControllerSilently(double nSeconds, QProgressDialog* progress)
@@ -1086,6 +1093,7 @@ void ControllerInterface::runControllerSilently(double nSeconds, QProgressDialog
     waveformFifo->pauseBuffer();
     usbStreamFifo->resetBuffer();
     state->controllerBusy = false;
+    emit becameIdle();
 
     if (progress) {
         progress->hide();

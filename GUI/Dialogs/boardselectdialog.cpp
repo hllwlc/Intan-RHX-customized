@@ -775,6 +775,7 @@ void BoardSelectDialog::startSoftware(ControllerType controllerType, AmplifierSa
     }
 
     connect(controllerInterface, SIGNAL(haveStopped()), controlWindow, SLOT(stopAndReportAnyErrors()));
+    connect(controllerInterface, SIGNAL(becameIdle()), controlWindow, SLOT(closeIfRequested()), Qt::QueuedConnection);
     connect(controllerInterface, SIGNAL(setTimeLabel(QString)), controlWindow, SLOT(updateTimeLabel(QString)));
     connect(controllerInterface, SIGNAL(setTopStatusLabel(QString)), controlWindow, SLOT(updateTopStatusLabel(QString)));
     connect(controllerInterface, SIGNAL(setHardwareFifoStatus(double)), controlWindow, SLOT(updateHardwareFifoStatus(double)));

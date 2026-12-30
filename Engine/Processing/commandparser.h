@@ -31,6 +31,9 @@
 #ifndef COMMANDPARSER_H
 #define COMMANDPARSER_H
 
+#include <functional>
+#include <list>
+#include <utility>
 #include <QObject>
 #include <QDialog>
 #include "signalsources.h"
@@ -68,10 +71,10 @@ public slots:
 private:
     ControllerInterface *controllerInterface;
     SystemState *state;
-    QString pendingRunMode;
+    std::list<std::pair<QString, std::function<void()>>> deferred;  // Name and command, in order of arrival.
 
-    bool postponeStart(const QString& runMode);
-    void runController();
+    bool defer(const QString& name, std::function<void()> command);
+    void runDeferred();
 
     void errorTCPReadOnly(const QString& parameter)
         { emit TCPErrorSignal(parameter + " cannot be changed through software after startup."); }

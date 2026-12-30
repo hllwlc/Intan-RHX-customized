@@ -68,7 +68,7 @@ FilePerSignalTypeSaveManager::~FilePerSignalTypeSaveManager()
 bool FilePerSignalTypeSaveManager::openAllSaveFiles()
 {
     const QString DataFileExtension = ".dat";
-    dateTimeStamp = getDateTimeStamp();
+    dateTimeStamp = getDateTimeStamp(state->createNewDirectory->getValue() ? state->filename->getFullFilename() : QString());
     state->filename->setTimestamp(dateTimeStamp.mid(1)); // Ignore first character, which is an underscore
     int bufferSize = calculateBufferSize(state);
 

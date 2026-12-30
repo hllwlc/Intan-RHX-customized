@@ -38,6 +38,27 @@ CommandParser::CommandParser(SystemState* state_, ControllerInterface *controlle
     controllerInterface(controllerInterface_),
     state(state_)
 {
+    connect(controllerInterface, &ControllerInterface::becameIdle, this, &CommandParser::runDeferred, Qt::QueuedConnection);
+}
+
+// After a stop command, the last data are still being written for a while (seconds, on a slow drive).  Commands that
+// arrive in the meantime could change what is being written or restart the board, so they are carried out afterwards.
+bool CommandParser::defer(const QString& name, std::function<void()> command)
+{
+    if (state->running || !state->controllerBusy) return false;
+    if (name != "stop") deferred.push_back({name, std::move(command)});
+    else deferred.remove_if([](const auto& d) { return d.first == "run" || d.first == "record" || d.first == "trigger"; });
+    return true;
+}
+
+void CommandParser::runDeferred()
+{
+    if (deferred.empty() || state->controllerBusy) return;
+    const auto command = std::move(deferred.front().second);
+    deferred.pop_front();
+    // One at a time: a command that starts the board returns only when it has stopped.
+    if (!deferred.empty()) QTimer::singleShot(0, this, &CommandParser::runDeferred);
+    if (!state->closing) command();
 }
 
 // Return a pointer to a Channel given a channel name in parameter.  If parameter doesn't fit any channel,
@@ -224,6 +245,8 @@ void CommandParser::setCommandSlot(QString parameter, QString value)
     QString parameterLower = parameter.toLower();
     QString valueLower = value.toLower();
 
+    if (defer(parameterLower == "runmode" ? valueLower : QString("set"), [this, parameter, value] { setCommandSlot(parameter, value); })) return;
+
     // Check in Global-level list for filename items
     QString pathOrBaseOrTimestamp;
     StateFilenameItem* filenameItem = state->locateStateFilenameItem(state->stateFilenameItems, parameterLower, pathOrBaseOrTimestamp); // Can be filename.path, filename.basefilename, or filename.activefiletimestamp
@@ -313,10 +336,12 @@ void CommandParser::setCommandSlot(QString parameter, QString value)
 
 void CommandParser::executeCommandSlot(QString action)
 {
+    if (defer("execute", [this, action] { executeCommandSlot(action); })) return;
+
     QString actionLower = action.toLower();
 
     if (actionLower == "measureimpedance") {
-        if (!state->running && !state->controllerBusy) {
+        if (!state->running) {
             measureImpedanceCommand();
         } else {
             emit TCPErrorSignal("MeasureImpedance cannot be executed while the board is running");
@@ -324,7 +349,7 @@ void CommandParser::executeCommandSlot(QString action)
     } else if (actionLower == "saveimpedance") {
         saveImpedanceCommand();
     } else if (actionLower == "rescanports") {
-        if (!state->running && !state->controllerBusy) {
+        if (!state->running) {
             rescanPortsCommand();
         } else {
             emit TCPErrorSignal("RescanPorts cannot be executed while the board is running");
@@ -378,6 +403,9 @@ void CommandParser::executeCommandWithParameterSlot(QString action, QString para
 {
     QString actionLower = action.toLower();
     QString parameterLower = parameter.toLower();
+
+    // Stimulation triggers must never wait.
+    if (actionLower == "loadsettingsfile" && defer("execute", [this, action, parameter] { executeCommandWithParameterSlot(action, parameter); })) return;
 
     if (actionLower == "manualstimtriggeron") {
         controllerInterface->manualStimTriggerOn(parameterLower);
@@ -485,28 +513,9 @@ void CommandParser::getUsedXPUIndexCommand()
         emit TCPReturnSignal("Return: UsedXPUIndex not found");
 }
 
-// The previous run is still being written to disk: start as soon as that is done.
-bool CommandParser::postponeStart(const QString& runMode)
-{
-    if (state->running || !state->controllerBusy) return false;
-    pendingRunMode = runMode;
-    return true;
-}
-
-void CommandParser::runController()
-{
-    controllerInterface->runController();
-    if (pendingRunMode.isEmpty()) return;
-    QTimer::singleShot(0, this, [this] {    // Not from here, or the stack would grow with every run.
-        const QString runMode = pendingRunMode;
-        pendingRunMode.clear();
-        if (!runMode.isEmpty()) setRunModeCommand(runMode);
-    });
-}
-
 void CommandParser::setRunModeCommand(const QString& value)
 {
-    if (value != "stop" && postponeStart(value)) return;
+    if (value != "stop" && state->closing) return;
     if (value == "run") {
         if (state->running) {
             emit TCPErrorSignal("Board must be stopped in order to start running");
@@ -516,7 +525,7 @@ void CommandParser::setRunModeCommand(const QString& value)
         state->sweeping = false;
         emit updateGUIFromState();
         state->forceUpdate();
-        runController();
+        controllerInterface->runController();
     } else if (value == "record") {
         if (state->running) {
             emit TCPErrorSignal("Board must be stopped in order to start recording");
@@ -536,7 +545,7 @@ void CommandParser::setRunModeCommand(const QString& value)
         state->sweeping = false;
         emit updateGUIFromState();
         state->forceUpdate();
-        runController();
+        controllerInterface->runController();
     } else if (value == "trigger") {
         if (state->running) {
             emit TCPErrorSignal("Board must be stopped in order to start trigger");
@@ -556,12 +565,8 @@ void CommandParser::setRunModeCommand(const QString& value)
         state->sweeping = false;
         emit updateGUIFromState();
         state->forceUpdate();
-        runController();
+        controllerInterface->runController();
     } else if (value == "stop") {
-        if (!state->running && !pendingRunMode.isEmpty()) {
-            pendingRunMode.clear();
-            return;
-        }
         if (!state->running) {
             emit TCPErrorSignal("Board must be running in order to stop");
             return;
@@ -571,7 +576,6 @@ void CommandParser::setRunModeCommand(const QString& value)
         state->triggered = false;
         state->running = false;
         state->sweeping = false;
-        pendingRunMode.clear();
         emit updateGUIFromState();
         state->forceUpdate();
     } else

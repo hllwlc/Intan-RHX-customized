@@ -242,14 +242,17 @@ void ArrayScene::draw_depth_scale(QPainter& p, float gx, float gz) {
         p.setPen(QColor("#c4e6ef"));
         p.drawText(box, Qt::AlignCenter, name);
     }
-    if (depth1_ - depth0_ <= 0) return;
+    if (depth1_ - depth0_ < 1) return;  // 不到 1 µm 等于同一深度，不画尺
     float ex = -gx, ez = -gz;
     for (float x : {-gx, gx}) for (float z : {-gz, gz}) if (project(x, 0, z).at.x() < project(ex, 0, ez).at.x()) { ex = x; ez = z; }
     p.setPen(QPen(QColor(150, 205, 220, 150), 1));
     p.drawLine(project(ex, 0, ez).at, project(ex, depth_y_, ez).at);
     const double raw = (depth1_ - depth0_) / 4, mag = std::pow(10.0, std::floor(std::log10(raw)));
     const double step = raw / mag > 5 ? 10 * mag : raw / mag > 2 ? 5 * mag : raw / mag > 1 ? 2 * mag : mag;
-    for (double d = std::ceil(depth0_ / step) * step; d <= depth1_ + 1e-6; d += step) {
+    const double first = std::ceil(depth0_ / step) * step;
+    for (int i = 0; i < 12; ++i) {
+        const double d = first + i * step;
+        if (d > depth1_ + 1e-3 * step) break;
         const QPointF at = project(ex, static_cast<float>((depth1_ - d) / um_per_unit_), ez).at;
         p.setPen(QPen(QColor(150, 205, 220, 190), 1));
         p.drawLine(at, at - QPointF(6, 0));

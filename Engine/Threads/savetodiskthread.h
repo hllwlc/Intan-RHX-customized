@@ -101,6 +101,7 @@ private:
     std::vector<float*> boardAdcWaveform;
     uint16_t* boardDigitalInWaveform;
 
+    bool sorterRun = false;     // The trigger comes from the SpikeSort module.
     bool digitalTrigger;
     int triggerChannel;
     bool triggerOnHigh;

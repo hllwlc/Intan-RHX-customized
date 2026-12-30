@@ -29,7 +29,9 @@
 //------------------------------------------------------------------------------
 
 #include <QString>
+#include <QDateTime>
 #include <QFile>
+#include <QFileInfo>
 #include <QDataStream>
 #include <QTime>
 #include <iostream>
@@ -178,17 +180,14 @@ bool SaveManager::setNegStimAmplitude(int stream, int channel, int amplitude)
     return true;
 }
 
-QString SaveManager::getDateTimeStamp()
+QString SaveManager::getDateTimeStamp(const QString& pathPrefix, const QString& pathSuffix)
 {
-    // Triggered recordings can follow each other within a second when the disk thread is catching up.  Count on from the
-    // last name, so that no file is overwritten and the names still sort (and play back) in order.
-    static QDateTime lastDateTime;
-    QDateTime dateTime = QDateTime::currentDateTime();
-    const qint64 ahead = lastDateTime.isValid() ? dateTime.secsTo(lastDateTime) : -1;
-    if (ahead >= 0 && ahead < 60) dateTime = lastDateTime.addSecs(1);
-    lastDateTime = dateTime;
-    QString dateTimeStamp = "_" + dateTime.toString("yyMMdd") + "_" + dateTime.toString("HHmmss");
-    return dateTimeStamp;
+    // Triggered recordings can follow each other within a second when the disk thread is catching up.  Move on to the next
+    // second that is not taken, so that nothing is overwritten and the names still sort (and play back) in order.
+    for (QDateTime dateTime = QDateTime::currentDateTime(); ; dateTime = dateTime.addSecs(1)) {
+        const QString dateTimeStamp = "_" + dateTime.toString("yyMMdd") + "_" + dateTime.toString("HHmmss");
+        if (pathPrefix.isEmpty() || !QFileInfo::exists(pathPrefix + dateTimeStamp + pathSuffix)) return dateTimeStamp;
+    }
 }
 
 QString SaveManager::intanFileExtension() const

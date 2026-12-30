@@ -76,7 +76,7 @@ bool FilePerChannelSaveManager::openAllSaveFiles()
     int bufferSize = calculateBufferSize(state);
     //int bufferSize = 128;
 
-    dateTimeStamp = getDateTimeStamp();
+    dateTimeStamp = getDateTimeStamp(state->createNewDirectory->getValue() ? state->filename->getFullFilename() : QString());
     state->filename->setTimestamp(dateTimeStamp.mid(1)); // Ignore first character, which is an underscore
 
     QString subdirName, subdirPath;
