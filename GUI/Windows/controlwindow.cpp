@@ -1025,6 +1025,18 @@ void ControlWindow::updateForLoad()
 
 void ControlWindow::updateForStop()
 {
+    // Between the stop command and haveStopped() the last data are still being written (seconds, on a slow drive).
+    // Changing settings or starting again has to wait until then.
+    const bool finishing = state->controllerBusy;
+    menuBar()->setEnabled(!finishing);
+    if (controlPanel) controlPanel->setEnabled(!finishing);
+    if (finishing) {
+        emit setStatusBarText(tr("Stopping: writing the remaining data..."));
+        for (QAction* action : { runAction, recordAction, triggeredRecordAction, stopAction, fastForwardAction, rewindAction,
+                                 selectFilenameAction, chooseFileFormatAction })
+            if (action) action->setEnabled(false);
+        return;
+    }
     setStatusBarReady();
 
     // Enable/disable various GUI buttons.
@@ -1484,15 +1496,13 @@ void ControlWindow::triggeredRecordControllerSlot()
 // run that uses a digital or analog trigger.
 void ControlWindow::sorterTriggeredRecordSlot()
 {
-    if (state->running || overwriteWarning())
+    if (state->running || state->controllerBusy || overwriteWarning())
         return;
     emit setDataFileReaderLive(false);
     SystemState* s = state;    // This window may be closed (and deleted) before the run ends; SystemState is not.
-    s->sorterTriggers.clear();
     s->sorterTriggerArmed = true;
     emit sendSetCommand("RunMode", "Trigger");
-    s->sorterTriggerArmed = false;
-    s->sorterTriggers.clear();
+    s->sorterTriggerArmed = false;  // In case the run was refused.
 }
 
 void ControlWindow::stopControllerSlot()
@@ -1700,12 +1710,12 @@ void ControlWindow::closeEvent(QCloseEvent *event)
 {
     // Perform any clean-up here before application closes.
     state->sweeping = false;
-    if (state->running) {
+    if (state->running || state->controllerBusy) {
         // We are inside runController()'s processEvents().  Quitting from here either crashes or leaves the process
         // alive without windows, so stop first and close again once runController() has returned.
         closeAfterStop = true;
         event->ignore();
-        emit sendSetCommand("RunMode", "Stop");
+        if (state->running) emit sendSetCommand("RunMode", "Stop");
         return;
     }
 

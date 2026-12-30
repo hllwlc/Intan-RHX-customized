@@ -41,6 +41,7 @@ signals:
     void channelActivated(int ch);
 
 protected:
+    void draw_depth_scale(QPainter& p, float gx, float gz);
     void paintEvent(QPaintEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
@@ -70,6 +71,8 @@ private:
     std::vector<Site> sites_;
     struct Board { QString name; QRectF area; };
     std::vector<Board> boards_;  // 没有构型表时，每个端口一块
+    std::vector<std::string> shank_names_;  // 与 shanks_ 同序；构型表没写丝号时为空
+    double depth0_ = 0, depth1_ = 0;        // 最浅、最深（µm）
     std::vector<std::vector<int>> shanks_;  // 立体构型：每根丝上的触点（sites_ 下标），由浅到深
     bool deep_ = false;
     float depth_y_ = 0;          // 立体构型的总高（归一化）

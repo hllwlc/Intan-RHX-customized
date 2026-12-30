@@ -33,9 +33,6 @@ public:
     // 仅在销毁控制器前调用。停止采集或单独关闭分选窗口时仍需排空 FIFO。
     static void shutdown(ControllerInterface* ci);
 
-    // 仅在释放控制器前调用：先停读线程、销毁分选窗口，再让 RHX 释放波形缓冲。
-    static void shutdown(ControllerInterface* ci);
-
     void showWindow();
     void stopThreads();  // 程序退出前停掉读线程；必须早于 RHX 释放波形缓冲
 

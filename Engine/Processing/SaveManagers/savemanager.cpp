@@ -180,7 +180,13 @@ bool SaveManager::setNegStimAmplitude(int stream, int channel, int amplitude)
 
 QString SaveManager::getDateTimeStamp()
 {
+    // Triggered recordings can follow each other within a second when the disk thread is catching up.  Count on from the
+    // last name, so that no file is overwritten and the names still sort (and play back) in order.
+    static QDateTime lastDateTime;
     QDateTime dateTime = QDateTime::currentDateTime();
+    const qint64 ahead = lastDateTime.isValid() ? dateTime.secsTo(lastDateTime) : -1;
+    if (ahead >= 0 && ahead < 60) dateTime = lastDateTime.addSecs(1);
+    lastDateTime = dateTime;
     QString dateTimeStamp = "_" + dateTime.toString("yyMMdd") + "_" + dateTime.toString("HHmmss");
     return dateTimeStamp;
 }

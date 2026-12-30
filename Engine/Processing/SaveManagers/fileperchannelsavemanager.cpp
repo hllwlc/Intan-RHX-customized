@@ -98,10 +98,12 @@ bool FilePerChannelSaveManager::openAllSaveFiles()
     liveNotesFileName = subdirPath + "notes.txt";
     infoFile = new SaveFile(subdirPath + "info" + intanFileExtension(), bufferSize);
     if (!infoFile->isOpen()) {
+        closeAllSaveFiles();
         return false;
     }
     timeStampFile = new SaveFile(subdirPath + "time" + DataFileExtension, bufferSize);
     if (!timeStampFile->isOpen()) {
+        closeAllSaveFiles();
         return false;
     }
 
@@ -269,6 +271,9 @@ void FilePerChannelSaveManager::closeAllSaveFiles()
         delete liveNotesFile;
         liveNotesFile = nullptr;
     }
+
+    delete infoFile;    // Still there only if one of the other files could not be opened.
+    infoFile = nullptr;
 
     if (timeStampFile) {
         timeStampFile->close();

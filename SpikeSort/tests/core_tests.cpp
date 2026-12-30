@@ -473,23 +473,28 @@ static void t_edges() {
         std::vector<int64_t> at; bool in = false;
         for (int64_t b : blocks) {
             const int i = in ? q.findEnd(static_cast<uint32_t>(b), 128) : q.findBegin(static_cast<uint32_t>(b), 128);
-            if (i >= 0) { at.push_back(b + i); in = !in; }
+            if (i != SorterTriggerQueue::NotFound) { at.push_back(b + i); in = !in; }
         }
         return at;
     };
     std::vector<int64_t> all; for (int64_t b = 0; b < 128 * 100; b += 128) all.push_back(b);
-    q.clear(); q.push(5000, true); q.push(9000, false);  // 写盘落后：开始和结束都已经在队里
+    q.start(1); q.push(5000, true, 1); q.push(9000, false, 1);  // 写盘落后：开始和结束都已经在队里
     auto at = walk(all);
     CHECK(at == std::vector<int64_t>({5000, 9000}), "写盘线程落后时，仍在第 5000 点开始、第 9000 点结束（%lld、%lld）", at.size() > 0 ? (long long)at[0] : -1LL, at.size() > 1 ? (long long)at[1] : -1LL);
-    q.clear(); for (int k = 0; k < 3; ++k) { q.push(1000 + 3000 * k, true); q.push(2000 + 3000 * k, false); }
+    q.start(1); for (int k = 0; k < 3; ++k) { q.push(1000 + 3000 * k, true, 1); q.push(2000 + 3000 * k, false, 1); }
     CHECK(walk(all).size() == 6, "积压期间三次独立触发，一次不少");
-    q.clear(); q.push(100, true); q.push(200, false);
+    q.start(1); q.push(100, true, 1); q.push(200, false, 1);
     at = walk({6400, 6528, 6656});
-    CHECK(at.size() == 2 && at[0] == 6400, "已经错过的触发从当前这一块补录");
-    q.clear(); q.push(2147483600LL, true); q.push(2147483600LL + 300, false);
+    CHECK(at.size() == 2 && at[0] == 100, "分选落后时，触发仍报在真正发生的第 100 点（得到 %lld），预录从那里往前取", at.empty() ? -1LL : (long long)at[0]);
+    q.start(1); q.push(2147483600LL, true, 1); q.push(2147483600LL + 300, false, 1);
     CHECK(walk({2147483520LL, 2147483648LL, 2147483776LL}).size() == 2, "时间戳跨过 32 位有符号边界也认得");
-    q.push(1, true); q.clear();
-    CHECK(q.findBegin(0, 128) == -1, "清空后不留旧触发");
+    q.push(1, true, 1); q.start(2);
+    CHECK(q.findBegin(0, 128) == SorterTriggerQueue::NotFound, "新一轮采集不留上一轮的触发");
+    q.push(1800192, true, 1); q.push(30080, true, 2); q.push(75008, false, 2);  // 分选还在处理上一轮的积压
+    at.clear(); for (int64_t b = 0; b < 80000 && at.empty(); b += 128) { const int i = q.findBegin(static_cast<uint32_t>(b), 128); if (i != SorterTriggerQueue::NotFound) at.push_back(b + i); }
+    CHECK(at == std::vector<int64_t>({30080}), "上一轮迟到的触发不算数，挡不住这一轮第 30080 点的放电");
+    q.stop(); q.push(5, true, 2);
+    CHECK(q.findBegin(0, 128) == SorterTriggerQueue::NotFound, "停下以后再来的触发不收");
 }
 
 // 换头台：读线程已经在送新通道表的数据，界面还没换表。
@@ -514,6 +519,27 @@ static void t_rescan() {
     const auto n = st->total_spikes();
     settle(q);
     CHECK(st->total_spikes() == n, "迟到的旧通道数据整块丢掉");
+}
+
+// 停下再开：分选可能还在处理上一轮的积压，触发要说清是哪一轮的。
+static void t_runs() {
+    std::printf("两轮采集之间的触发\n");
+    auto st = std::make_shared<app::StateStore>(1); st->set_channels({"A-000"}, 30000);
+    auto src = std::make_unique<QueueSource>(1); auto* q = src.get(); app::Worker w(st, std::move(src));
+    w.set_auto_threshold(false); w.set_threshold(-50);
+    std::mutex m; std::vector<std::pair<bool, int>> got;
+    std::mt19937 rng(5); std::normal_distribution<float> hiss(0, 6);  // 没有底噪会被判成坏道，不参与触发
+    app::BurstConfig cfg; cfg.min_channels = 1;
+    w.set_burst_trigger(true, cfg, [&](bool on, int64_t, int run) { std::lock_guard<std::mutex> lk(m); got.push_back({on, run}); });
+    w.start();
+    auto feed = [&](int64_t from, int n, int run, bool spike) {
+        for (int i = 0; i < n; ++i) { auto b = quiet(from + i * 128, 1); b.run = run; for (int k = 0; k < 128; ++k) b.row(0)[k] = hiss(rng); if (spike && i % 4 == 2) b.row(0)[60] = -200; q->push(std::move(b)); }
+    };
+    feed(0, 200, 1, false); feed(200 * 128, 60, 1, true);      // 第一轮停在放电中途
+    feed(260 * 128, 300, 2, false); feed(560 * 128, 60, 2, true);
+    settle(q);
+    std::lock_guard<std::mutex> lk(m);
+    CHECK(got == (std::vector<std::pair<bool, int>>{{true, 1}, {true, 2}}), "两轮各触发一次，第一轮没完的放电不带进第二轮（收到 %zu 个边沿）", got.size());
 }
 
 static void t_log() {
@@ -649,7 +675,7 @@ void t_review_cases();
 int main(int argc, char** argv) {
     const std::vector<std::pair<std::string, void (*)()>> groups = {
         {"lifetime", t_lifetime}, {"accuracy", t_accuracy}, {"identity", t_identity}, {"switch", t_switch}, {"rates", t_rates},
-        {"grading", t_grading}, {"bad", t_bad}, {"artifact", t_artifact}, {"stim", t_stim}, {"trigger", t_trigger}, {"edges", t_edges}, {"rescan", t_rescan}, {"log", t_log},
+        {"grading", t_grading}, {"bad", t_bad}, {"artifact", t_artifact}, {"stim", t_stim}, {"trigger", t_trigger}, {"edges", t_edges}, {"rescan", t_rescan}, {"runs", t_runs}, {"log", t_log},
         {"clock", t_clock}, {"summary", t_summary}, {"gap", t_gap_summary}, {"map", t_map}, {"correlograms", t_correlograms},
         {"peri", t_peri_stimulus}, {"response", t_response_store}, {"live", t_live_views}, {"spectrum", t_spectrum}, {"wide", t_wide_and_layout}, {"review", t_review_cases}, {"model", t_model},
     };

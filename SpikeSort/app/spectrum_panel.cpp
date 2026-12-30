@@ -309,10 +309,8 @@ void SpectrumPanel::refresh() {
     }
     // 放电节律：1 ms 一格的放电计数
     auto marks = state_->channel_history(channel_);
-    if (!marks.empty()) {  // 只用最近一段没断过的数据，中间的空档会被误当成节奏
-        const int span = marks.back().span;
-        marks.erase(marks.begin(), std::find_if(marks.begin(), marks.end(), [&](const SpikeMark& m) { return m.span == span; }));
-    }
+    // 只用眼下这一段没断过的数据，中间的空档会被误当成节奏
+    marks.erase(marks.begin(), std::find_if(marks.begin(), marks.end(), [span = state_->span_index()](const SpikeMark& m) { return m.span == span; }));
     std::vector<float> train;
     if (marks.size() >= 50 && now - marks.front().t > static_cast<int64_t>(5 * fs)) {
         const int64_t t0 = marks.front().t;

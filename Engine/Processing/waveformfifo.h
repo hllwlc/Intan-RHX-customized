@@ -35,6 +35,7 @@
 #include <string>
 #include <map>
 #include <vector>
+#include <atomic>
 #include <mutex>
 #include "semaphore.h"
 #include "minmax.h"
@@ -246,9 +247,13 @@ public:
     // It holds this lock from request to free; resetting, pausing and reallocating the buffers take it too.
     std::recursive_mutex sorterReaderMutex;
 
+    // Changes whenever the buffer is emptied, i.e. for every run; tells data of this run from data read earlier.
+    int getRunNumber() const { return runNumber; }
+
     bool memoryWasAllocated(double& memoryRequestedGB) const { memoryRequestedGB += memoryNeededGB; return memoryAllocated; }
 
 private:
+    std::atomic<int> runNumber{0};
     SystemState *state;
     std::mutex mtx;
     SignalSources *signalSources;

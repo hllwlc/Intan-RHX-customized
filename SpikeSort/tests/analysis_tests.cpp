@@ -379,7 +379,7 @@ void t_review_cases() {
             cfg.line = 0;
             st->set_response(change ? ResponseConfig{} : cfg);
             Feeder f{*st, 1};
-            f.din = [](int64_t t) { return uint16_t(t % 3000 >= 1500 && t % 3000 < 1505 ? 1 : 0); };
+            f.din = [](int64_t t) { const int64_t p = t % 3000; return uint16_t((p >= 1500 && p < 1505) || (p >= 1510 && p < 1515) ? 1 : 0); };  // 每次触发带一个抖动边沿
             for (int64_t t = 1; t < 60 * 30000 / 3000; ++t) f.spikes.push_back({t * 3000 + 1600, 0});
             f.run(20 * 30000);
             if (change) st->set_response(cfg);
@@ -390,7 +390,7 @@ void t_review_cases() {
         };
         const auto a = run(false, false), b = run(true, false), c = run(true, true);
         CHECK(a.trials == b.trials && a.counts == b.counts && b.trials.size() > 290, "中途换条件再回算 %zu 次，和一直统计的 %zu 次逐格一致", b.trials.size(), a.trials.size());
-        CHECK(c.backlog == 0 && c.trials.size() + c.skipped + 3 >= a.trials.size(), "回算到一半断开：算进 %zu 次，如实标出漏掉 %d 次", c.trials.size(), c.skipped);
+        CHECK(c.backlog == 0 && c.trials.size() + c.skipped + 3 >= a.trials.size() && c.trials.size() + c.skipped <= a.trials.size() + 2, "回算到一半断开：算进 %zu 次，如实标出漏掉 %d 次", c.trials.size(), c.skipped);
     }
     {   // 统一的数字：一次取齐，短时间内各处拿到同一份
         StateStore st(2);

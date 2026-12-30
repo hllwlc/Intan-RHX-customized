@@ -8,6 +8,7 @@
 #include <QPointer>
 #include <QStringList>
 
+#include <functional>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -60,6 +61,8 @@ public:
     SorterModuleWindow(std::shared_ptr<app::StateStore> state, SorterDataThread* thread,
                        SystemState* rhx, QWidget* parent = nullptr);
     ~SorterModuleWindow() override;
+    // RHX 自己的缓冲用了百分之几；满了它会自动停采
+    void setBufferGauge(std::function<double()> percent) { buffer_percent_ = std::move(percent); }
 
     void startSorting();
     void stopSorting();
@@ -120,10 +123,11 @@ private:
 
     // 输出
     void notify(const QString& title, const QString& text);  // 不阻塞的提示框
-    enum class Topic { Other, Frozen, PickFile, Behind };
+    enum class Topic { Other, Frozen, PickFile, Behind, Threshold, Search, Buffer };
     void dropNotice(Topic topic);  // 那件事已经过去了，收起对应的提示
     void say(const QString& text, bool warn = false, int seconds = 0, Topic topic = Topic::Other);        // 顶栏下方的提示条，几秒后自己收起
     void startLog(const QString& path);
+    static QStringList logFiles(const QString& path);
     QString outputFolder() const;
     void saveScreenshot();
     void saveReport();
@@ -182,6 +186,8 @@ private:
 
     // 录音与导出状态
     QString log_path_;
+    QStringList closing_files_;  // 上一份导出还在后台写的文件
+    std::function<double()> buffer_percent_;
     bool waiting_ = false;               // 已请求放电自动录，到 RHX 停止采集为止
     bool saw_running_ = false;
     bool resume_run_ = false;            // 停掉自动录之后接着普通采集

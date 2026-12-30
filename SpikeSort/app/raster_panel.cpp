@@ -251,7 +251,7 @@ void RasterPanel::apply() {
     page_label_->setText(pages > 1 ? QStringLiteral("第 %1 / %2 页").arg(page_ + 1).arg(pages) : QString());
     for (auto* b : findChildren<QPushButton*>()) b->setVisible(pages > 1);  // 只有一页时不占地方
     const bool rates = time_combo_->currentData().toInt() > 60;
-    unit_check_->setEnabled(!rates);
+    unit_check_->setVisible(!rates);  // 看发放率时颜色表示快慢，和单元无关
     legend_->setText(rates ? QStringLiteral("颜色 = 每半秒的发放率；斜纹或空白 = 没有数据")
                      : unit_check_->isChecked() ? QStringLiteral("每条短线一次放电；彩色 = 归到这一道的第几个单元，灰 = 未归类；灰底 = 坏道")
                                                 : QStringLiteral("每条短线一次放电；灰底 = 坏道"));

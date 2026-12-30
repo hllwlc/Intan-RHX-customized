@@ -49,6 +49,7 @@ public:
     void run() override;
     void startRunning(int numDataStreams_);
     void stopRunning();
+    void finishRunning();   // Stop after processing everything that is already in the USB FIFO.
     bool isActive() const;
     void close();
 
@@ -69,6 +70,7 @@ private:
     XPUController* xpuController;
 
     volatile bool keepGoing;
+    volatile bool finishing = false;
     volatile bool running;
     volatile bool stopThread;
 };

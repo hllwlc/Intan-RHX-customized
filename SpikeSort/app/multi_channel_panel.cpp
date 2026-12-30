@@ -319,7 +319,6 @@ MultiChannelPanel::BgResult MultiChannelPanel::compute_frame() {
     BgResult r;
     const auto st = store();
     const auto shown = st->numbers();
-    r.stats = shown->stats;
     auto info = st->briefs();
     for (size_t i = 0; i < std::min(info.size(), shown->live.ch.size()); ++i) info[i].rate = shown->live.ch[i].rate;
     const int size = page_size_, total = static_cast<int>(info.size());
@@ -366,17 +365,6 @@ void MultiChannelPanel::blit_result(BgResult& r) {
     const QString first = r.tiles.empty() ? QString() : r.tiles.front().name;
     const QString last = r.tiles.empty() ? QString() : r.tiles.back().name;
     grid_->set_tiles(std::move(r.tiles), r.cols, r.rows);
-    stat_values_["total_channels"]->setText(QString::number(r.stats.total_channels));
-    stat_values_["valid_channels"]->setText(QString::number(r.stats.valid_channels));
-    stat_values_["abnormal_channels"]->setText(QString::number(r.stats.abnormal_channels));
-    stat_values_["total_spikes"]->setText(QStringLiteral("%1 / %2").arg(r.stats.good_spikes).arg(r.stats.total_spikes));
-    stat_values_["sorted_channels"]->setText(QString::number(r.stats.sorted_channels));
-    stat_values_["units"]->setText(QStringLiteral("%1 / %2 / %3").arg(r.stats.units_good).arg(r.stats.units_provisional).arg(r.stats.units_total));
-    stat_values_["good_rate"]->setText(QStringLiteral("%1 Hz").arg(r.stats.good_rate_hz, 0, 'f', 1));
-    stat_values_["global_noise"]->setText(QString("%1 µV").arg(r.stats.global_noise, 0, 'f', 1));
-    stat_values_["global_amplitude"]->setText(QString("%1 µV").arg(r.stats.global_amplitude, 0, 'f', 1));
-    stat_values_["global_rms"]->setText(QString("%1 µV").arg(r.stats.global_rms, 0, 'f', 1));
-    stat_values_["global_snr"]->setText(QString("%1").arg(r.stats.global_snr, 0, 'f', 2));
     page_label_->setText((r.pages > 1 ? QStringLiteral("第 %1 / %2 页 · ").arg(r.page + 1).arg(r.pages) : QString()) + QStringLiteral("%1 至 %2").arg(first, last));
     prev_btn_->setEnabled(r.page > 0);
     next_btn_->setEnabled(r.page < r.pages - 1);
@@ -384,7 +372,22 @@ void MultiChannelPanel::blit_result(BgResult& r) {
     next_btn_->setVisible(r.pages > 1);
 }
 
+void MultiChannelPanel::show_stats(const GlobalStats& s) {
+    stat_values_["total_channels"]->setText(QString::number(s.total_channels));
+    stat_values_["valid_channels"]->setText(QString::number(s.valid_channels));
+    stat_values_["abnormal_channels"]->setText(QString::number(s.abnormal_channels));
+    stat_values_["total_spikes"]->setText(QStringLiteral("%1 / %2").arg(s.good_spikes).arg(s.total_spikes));
+    stat_values_["sorted_channels"]->setText(QString::number(s.sorted_channels));
+    stat_values_["units"]->setText(QStringLiteral("%1 / %2 / %3").arg(s.units_good).arg(s.units_provisional).arg(s.units_total));
+    stat_values_["good_rate"]->setText(QStringLiteral("%1 Hz").arg(s.good_rate_hz, 0, 'f', 1));
+    stat_values_["global_noise"]->setText(QString("%1 µV").arg(s.global_noise, 0, 'f', 1));
+    stat_values_["global_amplitude"]->setText(QString("%1 µV").arg(s.global_amplitude, 0, 'f', 1));
+    stat_values_["global_rms"]->setText(QString("%1 µV").arg(s.global_rms, 0, 'f', 1));
+    stat_values_["global_snr"]->setText(QString("%1").arg(s.global_snr, 0, 'f', 2));
+}
+
 void MultiChannelPanel::refresh() {
+    show_stats(state_->numbers()->stats);  // 和底栏、总览用同一份；不等后台画完这一页
     // UI 线程只取后台算好的结果 blit（QImage→QPixmap），不做重计算。
     if (blit_timer_.elapsed() < 100) return;
     blit_timer_.restart();

@@ -34,6 +34,7 @@ void MapCanvas::refresh(const ChannelMap& map, int metric, const std::vector<flo
     unit_ = QString::fromUtf8(suffix[metric]);
     real_ = !map.empty();
     sites_.clear();
+    wires_.clear();
     const PortLayout grid = real_ ? PortLayout{} : port_layout(names);
     boards_ = grid.boards;
     std::vector<float> good;
@@ -77,6 +78,7 @@ void MapCanvas::refresh(const ChannelMap& map, int metric, const std::vector<flo
         for (const auto& w : wires) {
             std::map<double, int> same;  // 同一深度上不止一个触点时并排放
             for (int i : w.second) sites_[i].x = k * gap + 0.28 * gap * same[sites_[i].y]++;
+            wires_.push_back({map.find(names[sites_[w.second.front()].ch])->shank, k * gap});
             ++k;
         }
     }
@@ -120,7 +122,8 @@ void MapCanvas::paintEvent(QPaintEvent*) {
         x0 = std::min(x0, b.x); x1 = std::max(x1, b.x + b.w);
         y0 = std::min(y0, b.y); y1 = std::max(y1, b.y + b.h);
     }
-    const QRectF area(24, 16, width() - 130, height() - 44);
+    const double left = deep_ ? 76 : 24, top = deep_ ? 30 : 16;  // 立体构型左边写深度，上边写丝号
+    const QRectF area(left, top, width() - 106 - left, height() - 28 - top);
     const double sx = std::max(1e-9, x1 - x0), sy = std::max(1e-9, y1 - y0);
     const double k = std::min((area.width() - 40) / std::max(sx, 1e-3), (area.height() - 40) / std::max(sy, 1e-3));
     double nearest = 1e18;  // 圆点半径按最近邻间距定，不互相盖住
@@ -142,6 +145,30 @@ void MapCanvas::paintEvent(QPaintEvent*) {
         p.setPen(QColor("#a9d6e2"));
         p.setFont(theme::num_font(14));
         p.drawText(QRectF(r.left(), r.top() - 19, r.width(), 17), Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("端口 ") + QString::fromStdString(b.name));
+    }
+    if (deep_) {
+        p.setFont(theme::num_font(12));
+        double last = -1e9;
+        for (const auto& w : wires_) {
+            const double x = area.center().x() + (w.second - (x0 + x1) / 2) * k;
+            if (w.first.empty() || x - last < 34) continue;
+            last = x;
+            p.setPen(QColor("#a9d6e2"));
+            p.drawText(QRectF(x - 40, 6, 80, 16), Qt::AlignCenter, QStringLiteral("丝 ") + QString::fromStdString(w.first));
+        }
+        double shown = -1e9;
+        std::vector<double> depths;
+        for (const auto& s : sites_) depths.push_back(s.y);
+        std::sort(depths.begin(), depths.end());
+        for (double d : depths) {
+            const double y = area.center().y() + (d - (y0 + y1) / 2) * k;
+            if (y - shown < 18) continue;
+            shown = y;
+            p.setPen(QPen(QColor(110, 190, 205, 46), 1));
+            p.drawLine(QPointF(area.left() - 4, y), QPointF(area.right(), y));
+            p.setPen(QColor("#a9d6e2"));
+            p.drawText(QRectF(4, y - 8, area.left() - 12, 16), Qt::AlignRight | Qt::AlignVCenter, QStringLiteral("%1 µm").arg(d, 0, 'f', 0));
+        }
     }
     p.setFont(f);
     for (auto& s : sites_) {

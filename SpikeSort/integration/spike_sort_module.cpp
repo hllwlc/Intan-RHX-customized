@@ -27,13 +27,6 @@ void SpikeSortModule::shutdown(ControllerInterface* ci) {
     delete std::exchange(inst_, nullptr);
 }
 
-void SpikeSortModule::shutdown(ControllerInterface* ci) {
-    if (!inst_ || inst_->ci_ != ci) return;
-    inst_->stopThreads();
-    delete inst_->window_.data();
-    delete std::exchange(inst_, nullptr);
-}
-
 SpikeSortModule* SpikeSortModule::instance() {
     if (!inst_) inst_ = new SpikeSortModule();
     return inst_;
@@ -77,6 +70,7 @@ void SpikeSortModule::stopThreads() {
 void SpikeSortModule::showWindow() {
     if (!window_) {
         window_ = new SorterModuleWindow(state_, thread_.get(), sysState_, parentWidget_);
+        window_->setBufferGauge([ci = ci_] { return ci->swBufferPercentFull(); });
         connect(ci_->saveThread(), &SaveToDiskThread::sorterTriggerRecorded, window_, &SorterModuleWindow::onRecordingTriggered,
                 Qt::QueuedConnection);
         connect(ci_, &ControllerInterface::haveStopped, window_, &SorterModuleWindow::onControllerStopped);

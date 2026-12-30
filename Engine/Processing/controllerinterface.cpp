@@ -779,6 +779,7 @@ void ControllerInterface::runController()
         return;
     }
 
+    state->controllerBusy = true;
     usbDataThread->start();
     waveformProcessorThread->start();
     saveToDiskThread->start();
@@ -808,6 +809,7 @@ void ControllerInterface::runController()
 
     currentSweepPosition = 0;
     waveformFifo->resetBuffer();  // Clear any memory in waveform FIFO from previous running.
+    if (state->sorterTriggerArmed) state->sorterTriggers.start(waveformFifo->getRunNumber());
     display->reset();
 
     int triggerWaitNotify = 0;
@@ -986,7 +988,9 @@ void ControllerInterface::runController()
     }
     QThread::usleep(1000); // Pause briefly to make sure tail end of data gets through waveformProcessorThread before it is also destroyed
 
-    waveformProcessorThread->stopRunning();
+    // Data already received must still reach an open recording; a busy computer can be seconds behind here.
+    if (saveToDiskThread->needsRemainingData()) waveformProcessorThread->finishRunning();
+    else waveformProcessorThread->stopRunning();
     while (waveformProcessorThread->isActive()) {
         qApp->processEvents();
     }
@@ -1005,6 +1009,9 @@ void ControllerInterface::runController()
     delete [] timeStamps;
     fill(cpuLoadHistory.begin(), cpuLoadHistory.end(), 0.0);
     emit cpuLoadPercent(0.0);
+    state->sorterTriggerArmed = false;
+    state->sorterTriggers.stop();
+    state->controllerBusy = false;
     emit haveStopped();
 }
 
@@ -1023,6 +1030,7 @@ void ControllerInterface::runControllerSilently(double nSeconds, QProgressDialog
 
     int numSamples = 1000;
 
+    state->controllerBusy = true;
     usbDataThread->start();
     waveformProcessorThread->start();
 
@@ -1077,6 +1085,7 @@ void ControllerInterface::runControllerSilently(double nSeconds, QProgressDialog
 
     waveformFifo->pauseBuffer();
     usbStreamFifo->resetBuffer();
+    state->controllerBusy = false;
 
     if (progress) {
         progress->hide();
@@ -1104,6 +1113,7 @@ float ControllerInterface::measureRmsLevel(std::string waveName, double timeSec)
 
 void ControllerInterface::setAllSpikeDetectionThresholds()
 {
+    if (state->controllerBusy) return;
     if (state->absoluteThresholdsEnabled->getValue()) {
         double threshold = state->absoluteThreshold->getValue();
         std::vector<std::string> waveNameList = state->signalSources->amplifierChannelsNameList();

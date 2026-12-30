@@ -559,6 +559,7 @@ void SorterModuleWindow::updateSettingControls() {
 }
 
 void SorterModuleWindow::onThresholdEdited() {
+    dropNotice(Topic::Threshold);
     updateSettingControls();
     if (worker_) {
         worker_->set_threshold(static_cast<float>(threshold_spin_->value()));
@@ -575,14 +576,14 @@ void SorterModuleWindow::onThresholdDragged(float uv) {
     const QString name = QString::fromStdString(state_->channel_name(channel_));
     if (threshold_mode_combo_->currentIndex() != 0) {
         threshold_spin_->setValue(uv);
-        say(QStringLiteral("阈值改为 %1 µV，所有通道一起生效").arg(threshold_spin_->value(), 0, 'f', 1));
+        say(QStringLiteral("阈值改为 %1 µV，所有通道一起生效").arg(threshold_spin_->value(), 0, 'f', 1), false, 0, Topic::Threshold);
         return;
     }
     const float sigma = state_->channel_noise(channel_).sigma;
     if (sigma <= 1e-3f) return;
     multiplier_spin_->setValue(std::fabs(uv) / sigma);
     say(QStringLiteral("阈值改为 %1 倍噪声（%2 上约 −%3 µV），所有通道按各自的噪声一起生效")
-            .arg(multiplier_spin_->value(), 0, 'f', 1).arg(name).arg(multiplier_spin_->value() * sigma, 0, 'f', 1));
+            .arg(multiplier_spin_->value(), 0, 'f', 1).arg(name).arg(multiplier_spin_->value() * sigma, 0, 'f', 1), false, 0, Topic::Threshold);
 }
 
 void SorterModuleWindow::onSorterEdited() {
@@ -627,6 +628,7 @@ void SorterModuleWindow::selectChannel(int ch) {
     const int n = state_->num_channels();
     if (n == 0) return;
     channel_ = std::clamp(ch, 0, n - 1);
+    dropNotice(Topic::Search);
     thread_->setFocusChannel(channel_);
     overview_->set_channel(channel_);
     multi_->set_channel(channel_);
@@ -679,7 +681,7 @@ void SorterModuleWindow::findChannel(const QString& text) {
         }
     }
     if (found < 0) {
-        say(QStringLiteral("没有叫「%1」的通道。写法如 A-017 或 a17").arg(text.trimmed().toHtmlEscaped()), true);
+        say(QStringLiteral("没有叫「%1」的通道。写法如 A-017 或 a17").arg(text.trimmed().toHtmlEscaped()), true, 0, Topic::Search);
         return;
     }
     search_->clearFocus();
@@ -815,7 +817,9 @@ void SorterModuleWindow::notify(const QString& title, const QString& text) {
 }
 
 void SorterModuleWindow::dropNotice(Topic topic) {
-    if (topic_ == topic) notice_->hide();
+    if (topic_ != topic) return;
+    notice_->hide();
+    topic_ = Topic::Other;
 }
 
 void SorterModuleWindow::say(const QString& text, bool warn, int seconds, Topic topic) {
@@ -882,7 +886,6 @@ std::vector<std::pair<QString, QString>> SorterModuleWindow::currentSettings() c
 void SorterModuleWindow::saveReport() {
     // 统计、图和设置都取自同一刻：已冻结就用冻结那一刻的，没冻结就现场留一份。
     const auto v = frozen_ ? frozen_ : state_->freeze();
-    v->work_response(60.0);  // 有没回算完的触发先算一算，免得图里只有一半
     app::ReportInput in;
     const QDateTime when = QDateTime::currentDateTime();
     in.title = QStringLiteral("放电监测小结 %1").arg(when.toString("yyyy-MM-dd HH:mm"));
@@ -901,8 +904,12 @@ void SorterModuleWindow::saveReport() {
     unit_->refresh();
     picture(unit_, QStringLiteral("%1 单元分析").arg(name));
     if (!v->trigger_lines().empty()) {
+        response_->refresh();      // 先定下触发线和统计条件，再把旧触发算完
+        v->work_response(60.0);
+        response_->set_state(v);
         response_->refresh();
-        picture(response_, QStringLiteral("刺激响应"));
+        const int left = v->response().backlog;
+        picture(response_, left > 0 ? QStringLiteral("刺激响应（还有 %1 次触发没来得及算进来）").arg(left) : QStringLiteral("刺激响应"));
     }
     if (!frozen_) { showStore(state_); refreshPage(); }
     const QString path = outputFolder() + "/spikesort_" + when.toString("yyMMdd_HHmmss_zzz") + "_report.html";
@@ -932,10 +939,12 @@ void SorterModuleWindow::onLogToggled() {
         say(QStringLiteral("正在收尾写盘…"));
         const QFileInfo f(log_path_);
         const QString base = f.absolutePath() + "/" + f.completeBaseName();
+        const QStringList own = logFiles(log_path_);
+        closing_files_ += own;
         const QByteArray pairs = trigger_rows_.isEmpty() ? QByteArray()
             : QStringLiteral("\uFEFF第几段,run,录音文件,零点_rhx_timestamp,零点_time_s\n%1").arg(trigger_rows_.join(QString())).toUtf8();
         QPointer<SorterModuleWindow> self(this);
-        QThreadPool::globalInstance()->start([self, log, f, base, pairs] {
+        QThreadPool::globalInstance()->start([self, log, f, base, pairs, own] {
             log->stop();
             bool side = true;
             if (!pairs.isEmpty()) {
@@ -944,8 +953,9 @@ void SorterModuleWindow::onLogToggled() {
                 side = out && std::fclose(out) == 0 && side;
             }
             const bool table = log->write_summary(open_for_write(base + QStringLiteral("_单元汇总.csv")));
-            QMetaObject::invokeMethod(qApp, [self, log, f, side, table] {
+            QMetaObject::invokeMethod(qApp, [self, log, f, side, table, own] {
                 if (!self) return;
+                for (const QString& name : own) self->closing_files_.removeOne(name);
                 if (!side) self->notify(QStringLiteral("录音对照表没有写成"), QStringLiteral("事件表已保存，但和自动录音文件的时间对照没有写下来。"));
                 QString msg = QStringLiteral("已写 %1 个事件：%2").arg(log->written()).arg(f.fileName().toHtmlEscaped());
                 if (log->dropped() > 0) msg += QStringLiteral("，另有 %1 个没写进去").arg(log->dropped());
@@ -969,8 +979,20 @@ void SorterModuleWindow::onLogToggled() {
     show_without_blocking(dialog);
 }
 
+// 一次导出会写的三个文件。Mac 和 Windows 的文件名不分大小写，统一成小写再比。
+QStringList SorterModuleWindow::logFiles(const QString& path) {
+    const QFileInfo f(path);
+    const QString base = f.absolutePath() + "/" + f.completeBaseName();
+    return {f.absoluteFilePath().toLower(), (base + QStringLiteral("_录音对照.csv")).toLower(), (base + QStringLiteral("_单元汇总.csv")).toLower()};
+}
+
 void SorterModuleWindow::startLog(const QString& path) {
     if (path.isEmpty() || !worker_ || worker_->log()->active()) return;
+    for (const QString& name : logFiles(path))
+        if (closing_files_.contains(name)) {
+            notify(QStringLiteral("换个文件名"), QStringLiteral("上一份导出还在写盘，用同样的名字会互相覆盖。请换个名字，或等几秒再试。"));
+            return;
+        }
     if (!worker_->log()->start(open_for_write(path), state_->channel_names(), state_->sample_rate())) {
         notify(QStringLiteral("不能写文件"), QStringLiteral("打不开：%1").arg(path));
         return;
@@ -1040,7 +1062,7 @@ void SorterModuleWindow::onAutoRecord() {
     cfg.min_channels = trig_channels_->value();
     cfg.min_spikes = trig_spikes_->value();
     SystemState* rhx = rhx_;
-    worker_->set_burst_trigger(true, cfg, [rhx](bool on, int64_t t) { rhx->sorterTriggers.push(t, on); });
+    worker_->set_burst_trigger(true, cfg, [rhx](bool on, int64_t t, int run) { rhx->sorterTriggers.push(t, on, run); });
     waiting_ = true;
     saw_running_ = false;
     resume_run_ = false;
@@ -1085,6 +1107,12 @@ void SorterModuleWindow::updateRecordState() {
     const double behind = worker_ ? worker_->queued() * 128 / std::max(1.0, state_->sample_rate()) : 0;
     if (waiting_ && behind > 0.5 * pre_spin_->value() && topic_ != Topic::Behind)
         say(QStringLiteral("分选落后了 %1 秒，自动录的开头可能存不全。请把触发前时长调长，或减少通道").arg(behind, 0, 'f', 1), true, 30, Topic::Behind);
+    // RHX 自己的缓冲满了会停采、停录；积压到一定程度就先说，留出处理时间。
+    constexpr double kBufferWarn = 15, kBufferFine = 5;
+    const double buffered = running && buffer_percent_ ? buffer_percent_() : 0;
+    if (buffered > kBufferWarn && topic_ != Topic::Buffer)
+        say(QStringLiteral("<b>电脑处理跟不上采集：</b>RHX 的数据缓冲已用 %1%，满了会自动停止采集和录音。请关掉其他占用电脑的程序，或减少通道、降低采样率").arg(buffered, 0, 'f', 0), true, 600, Topic::Buffer);
+    else if (buffered < kBufferFine) dropNotice(Topic::Buffer);
     const QString run = app::hud::duration(run_clock_.isValid() && running ? run_clock_.elapsed() / 1000.0 : 0);
     const QString rec = app::hud::duration(rec_clock_.isValid() && recording ? rec_clock_.elapsed() / 1000.0 : 0);
     const QString room = disk_min_ < 0 ? QString() : disk_min_ < 120 ? QStringLiteral(" · 盘还够 %1 分钟").arg(disk_min_, 0, 'f', 0)
@@ -1152,12 +1180,15 @@ void SorterModuleWindow::updateStatus() {
 
 void SorterModuleWindow::onTick() {
     syncLayout();
+    // 底栏先换成这一版数字，页面随后用同一版
+    if (const auto v = view()->numbers()->version; v != shown_version_) { shown_version_ = v; updateStatus(); }
     refreshPage();
     ++fps_frames_;
     const qint64 elapsed = fps_timer_.elapsed();
-    state_->work_response(4.0);  // 换过统计条件时，用空档把旧触发回算完；不看当前是哪一页
+    // 换过统计条件时，用空档把旧触发回算完；不看当前是哪一页。冻结时两份数据各算各的。
+    if (frozen_) frozen_->work_response(2.0);
+    state_->work_response(frozen_ ? 2.0 : 4.0);
     if (fps_frames_ % 6 == 0) updateRecordState();
-    if (const auto v = view()->numbers()->version; v != shown_version_) { shown_version_ = v; updateStatus(); }
     if (elapsed >= 1000) {
         fps_ = fps_frames_ * 1000.0 / elapsed;
         fps_label_->setText(QStringLiteral("%1 帧/秒").arg(fps_, 0, 'f', 0));

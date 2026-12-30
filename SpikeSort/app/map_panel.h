@@ -46,6 +46,7 @@ private:
     int site_at(const QPointF& pos) const;
     std::shared_ptr<StateStore> state_;
     std::vector<Site> sites_;
+    std::vector<std::pair<std::string, double>> wires_;  // 立体构型：丝号和它那一列的横坐标
     std::vector<PortLayout::Board> boards_;  // 没有构型表时，每个端口一块
     double radius_ = 6.0;
     float max_ = 1.0f, mid_ = 0.0f;

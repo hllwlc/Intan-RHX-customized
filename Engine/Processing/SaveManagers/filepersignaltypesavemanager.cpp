@@ -256,6 +256,9 @@ void FilePerSignalTypeSaveManager::closeAllSaveFiles()
         liveNotesFile = nullptr;
     }
 
+    delete infoFile;    // Still there only if one of the other files could not be opened.
+    infoFile = nullptr;
+
     if (timeStampFile) {
         timeStampFile->close();
         delete timeStampFile;

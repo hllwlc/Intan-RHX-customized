@@ -68,6 +68,10 @@ public slots:
 private:
     ControllerInterface *controllerInterface;
     SystemState *state;
+    QString pendingRunMode;
+
+    bool postponeStart(const QString& runMode);
+    void runController();
 
     void errorTCPReadOnly(const QString& parameter)
         { emit TCPErrorSignal(parameter + " cannot be changed through software after startup."); }

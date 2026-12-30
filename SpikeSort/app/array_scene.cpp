@@ -57,6 +57,7 @@ void ArrayScene::set_channels(const std::vector<std::string>& names, const Chann
     sites_.clear();
     boards_.clear();
     shanks_.clear();
+    shank_names_.clear();
     deep_ = map.deep();
     depth_y_ = 0;
     missing_ = 0;
@@ -98,12 +99,15 @@ void ArrayScene::set_channels(const std::vector<std::string>& names, const Chann
     }
     double d0 = 0, d1 = 0;
     if (deep_) { d0 = *std::min_element(depth.begin(), depth.end()); d1 = *std::max_element(depth.begin(), depth.end()); }
+    depth0_ = d0;
+    depth1_ = d1;
     const double unit = std::max({(x1 - x0) / 2, (y1 - y0) / 2, (d1 - d0) / 1.5, 1e-9});
     if (deep_) {
         depth_y_ = static_cast<float>((d1 - d0) / unit);
         for (auto& w : wires) {
             std::sort(w.second.begin(), w.second.end(), [&](int a, int b) { return depth[a] < depth[b]; });
             shanks_.push_back(w.second);
+            shank_names_.push_back(map.find(names[sites_[w.second.front()].ch])->shank);
         }
         for (size_t i = 0; i < sites_.size(); ++i) sites_[i].y = static_cast<float>((d1 - depth[i]) / unit);
     }
@@ -217,6 +221,42 @@ int ArrayScene::site_at(const QPointF& pos) const {
     return best;
 }
 
+// 立体构型的丝号和深度尺。尺子立在画面最左边的那条棱上，转动时换棱，不会压到触点。
+void ArrayScene::draw_depth_scale(QPainter& p, float gx, float gz) {
+    p.setFont(theme::num_font(12));
+    const QFontMetrics fm = p.fontMetrics();
+    std::vector<QRectF> used;
+    for (size_t i = 0; i < shanks_.size(); ++i) {
+        if (shank_names_[i].empty() || shanks_[i].empty()) continue;
+        const auto& s = sites_[shanks_[i][0]];
+        const QPointF at = project(s.x, depth_y_ + 0.08f, s.z).at;
+        const QString name = QStringLiteral("丝 ") + QString::fromStdString(shank_names_[i]);
+        const QRectF box(at.x() - 30, at.y() - 19, 60, 15);
+        bool clash = false;
+        for (const auto& u : used) clash = clash || u.adjusted(12, 0, -12, 0).intersects(box.adjusted(12, 0, -12, 0));
+        if (clash) continue;
+        used.push_back(box);
+        p.setPen(QColor("#c4e6ef"));
+        p.drawText(box, Qt::AlignCenter, name);
+    }
+    if (depth1_ - depth0_ <= 0) return;
+    float ex = -gx, ez = -gz;
+    for (float x : {-gx, gx}) for (float z : {-gz, gz}) if (project(x, 0, z).at.x() < project(ex, 0, ez).at.x()) { ex = x; ez = z; }
+    p.setPen(QPen(QColor(150, 205, 220, 150), 1));
+    p.drawLine(project(ex, 0, ez).at, project(ex, depth_y_, ez).at);
+    const double raw = (depth1_ - depth0_) / 4, mag = std::pow(10.0, std::floor(std::log10(raw)));
+    const double step = raw / mag > 5 ? 10 * mag : raw / mag > 2 ? 5 * mag : raw / mag > 1 ? 2 * mag : mag;
+    for (double d = std::ceil(depth0_ / step) * step; d <= depth1_ + 1e-6; d += step) {
+        const QPointF at = project(ex, static_cast<float>((depth1_ - d) / um_per_unit_), ez).at;
+        p.setPen(QPen(QColor(150, 205, 220, 190), 1));
+        p.drawLine(at, at - QPointF(6, 0));
+        p.setPen(QColor("#a9d6e2"));
+        const QString t = QString::number(d, 'f', 0) + QStringLiteral(" µm");
+        const double w = fm.horizontalAdvance(t);
+        p.drawText(QPointF(std::max(4.0, at.x() - 10 - w), at.y() + 4), t);
+    }
+}
+
 void ArrayScene::paintEvent(QPaintEvent*) {
     QPainter p(this);
     const QRectF full(rect());
@@ -270,6 +310,7 @@ void ArrayScene::paintEvent(QPaintEvent*) {
             p.setPen(QPen(QColor(190, 228, 238, 130), 1.2));
             p.drawPolyline(line);
         }
+        draw_depth_scale(p, gx, gz);
     }
 
     // 由远到近画，近的盖住远的。
@@ -397,7 +438,8 @@ void ArrayScene::paintEvent(QPaintEvent*) {
     p.setFont(theme::font(11));
     p.setPen(QColor("#a9bfd2"));
     p.drawText(QRectF(12, height() - 24, width() - 24, 16), Qt::AlignLeft | Qt::AlignVCenter,
-               width() < 620 ? (deep_ ? QStringLiteral("大小和颜色 = 2 秒发放率") : QStringLiteral("柱高和颜色 = 2 秒发放率"))
+               !deep_ && lift <= 0 ? (width() < 620 ? QStringLiteral("颜色 = 2 秒发放率") : QStringLiteral("颜色 = 最近 2 秒发放率　闪光 = 刚放过电　灰色斜线 = 坏道"))
+               : width() < 620 ? (deep_ ? QStringLiteral("大小和颜色 = 2 秒发放率") : QStringLiteral("柱高和颜色 = 2 秒发放率"))
                              : (deep_ ? QStringLiteral("亮点大小和颜色 = 最近 2 秒发放率　闪光 = 刚放过电　灰色斜线 = 坏道")
                                       : QStringLiteral("柱高和颜色 = 最近 2 秒发放率　闪光 = 刚放过电　灰色斜线 = 坏道")));
     const QRectF bar(width() - 176, height() - 21, 96, 8);

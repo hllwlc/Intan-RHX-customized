@@ -804,6 +804,7 @@ void WaveformFifo::resetBuffer()
     std::lock_guard<std::recursive_mutex> sorterLock(sorterReaderMutex);
     std::lock_guard<std::mutex> lock(mtx);
 
+    ++runNumber;
     freeWords.acquire(freeWords.available());
     for (int reader = 0; reader < numReaders; ++reader) {
         usedWordsNewData[reader].acquire(usedWordsNewData[reader].available());

@@ -52,8 +52,8 @@ public:
     float latency_ms() const { return latency_ms_.load(); }
     int64_t artifacts_suppressed() const;
 
-    // 放电触发：满足条件时回调 (true, 时刻)，条件消失且保持时间过后回调 (false, 时刻)；时刻是 RHX 时间戳，在工作线程调用。
-    void set_burst_trigger(bool on, const BurstConfig& cfg, std::function<void(bool, int64_t)> cb);
+    // 放电触发：满足条件时回调 (true, 时刻)，条件消失且保持时间过后回调 (false, 时刻)；时刻是 RHX 时间戳，另附它属于第几轮采集。在工作线程调用。
+    void set_burst_trigger(bool on, const BurstConfig& cfg, std::function<void(bool, int64_t, int)> cb);
     // 没开自动录时也一直按同样条件试算，只计数、不回调，用来帮人调条件。
     void set_burst_preview(const BurstConfig& cfg);
     int burst_qualified() const { return burst_qualified_; }   // 此刻达标的通道数
@@ -97,7 +97,8 @@ private:
     bool trig_on_ = false;
     bool trig_active_ = false;
     BurstTrigger trig_;
-    std::function<void(bool, int64_t)> trig_cb_;
+    std::function<void(bool, int64_t, int)> trig_cb_;
+    int trig_run_ = -1;
     std::atomic<int> burst_qualified_{0};
     std::atomic<int> burst_fires_{0};
     mutable std::mutex log_mtx_;

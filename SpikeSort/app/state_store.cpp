@@ -299,7 +299,13 @@ void StateStore::break_coverage_locked() {
         resp_backlog_.pop_front();
         settle_response_locked();
     }
-    resp_.skipped += static_cast<int>(resp_pending_.size() + resp_backlog_.size());
+    resp_.skipped += static_cast<int>(resp_pending_.size());
+    const auto gap = static_cast<int64_t>(resp_.cfg.min_gap_ms * fs_ / 1000);
+    for (int64_t t : resp_backlog_) {  // 间隔太短的抖动本来就不算触发，也不能算漏掉
+        if (resp_last_ >= 0 && t - resp_last_ < gap) continue;
+        resp_last_ = t;
+        ++resp_.skipped;
+    }
     resp_pending_.clear();
     resp_backlog_.clear();
     resp_last_ = -1;  // 上一段的触发不能限制新一段的第一个触发

@@ -57,6 +57,7 @@ WaveformProcessorThread::WaveformProcessorThread(SystemState* state_, int numDat
 
 void WaveformProcessorThread::run()
 {
+    const int MaxWaitForSpaceMsec = 5000;
     const int NumBlocks = 1;  // Note: GPU spike extraction works on single data blocks only; this value must be 1 if spikes are read.
     const int NumSamples = NumBlocks * RHXDataBlock::samplesPerDataBlock(type);
     uint16_t* usbData = nullptr;
@@ -84,7 +85,7 @@ void WaveformProcessorThread::run()
             // Determine how many microseconds of data one block represents.
 //            float oneBlockus = (numSamples / sampleRate) * 1e6;
 
-            while (keepGoing && !stopThread) {
+            while (!stopThread && (keepGoing || (finishing && usbFifo->dataAvailable(numUsbWords)))) {
                 // workTimer.restart();
 
                 if (!softwareRefInfoUpdated) {
@@ -104,8 +105,20 @@ void WaveformProcessorThread::run()
                     swRefProcessor.applySoftwareReferences(usbData);
 
                     // Check for space to write the waveform data.
-                    while (!waveformFifo->requestWriteSpace(NumBlocks)) {
+                    bool haveSpace = waveformFifo->requestWriteSpace(NumBlocks);
+                    QElapsedTimer waitTimer;
+                    waitTimer.start();
+                    while (!haveSpace && !stopThread) {
+                        // After a stop request nobody but a still-working disk thread makes room; do not wait forever.
+                        if (keepGoing) waitTimer.start();
+                        else if (waitTimer.elapsed() > MaxWaitForSpaceMsec) break;
                         usleep(100);
+                        haveSpace = waveformFifo->requestWriteSpace(NumBlocks);
+                    }
+                    if (!haveSpace) {
+                        std::cerr << "WaveformProcessorThread: waveform buffer stayed full after stop; discarding the rest." << '\n';
+                        usbFifo->freeData();
+                        break;
                     }
 
                     // Get wide, low, and high pointers from WaveformFifo.
@@ -255,11 +268,18 @@ void WaveformProcessorThread::run()
 void WaveformProcessorThread::startRunning(int numDataStreams_)
 {
     numDataStreams = numDataStreams_;
+    finishing = false;
     keepGoing = true;
 }
 
 void WaveformProcessorThread::stopRunning()
 {
+    keepGoing = false;
+}
+
+void WaveformProcessorThread::finishRunning()
+{
+    finishing = true;   // Before keepGoing: the loop looks at keepGoing first.
     keepGoing = false;
 }
 

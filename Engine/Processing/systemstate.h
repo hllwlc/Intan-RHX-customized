@@ -155,7 +155,7 @@ public:
 
     std::vector<ChipType> chipType;  // set when SPI ports are scanned for connected headstages
 
-    bool running;  // streaming data from the board
+    std::atomic<bool> running;  // streaming data from the board
     bool sweeping;  // rewinding or fast-forwarding (but not fast-forwarding in data file playback mode)
 
     CPUInfo cpuInfo;
@@ -189,6 +189,9 @@ public:
     std::atomic<bool> recording;
     std::atomic<bool> triggerSet;
     std::atomic<bool> triggered;
+    // True until the last data of a run have been written and all threads are idle, i.e. for some time after running has
+    // become false.  Nothing may start a new run or touch the FIFOs before that.
+    std::atomic<bool> controllerBusy{false};
     // SpikeSort 模块的放电触发：armed 时录盘线程按 sorterTriggers 里的时刻开录，不看数字/模拟触发通道。
     std::atomic<bool> sorterTriggerArmed{false};
     SorterTriggerQueue sorterTriggers;

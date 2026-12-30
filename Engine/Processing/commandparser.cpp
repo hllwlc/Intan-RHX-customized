@@ -28,6 +28,7 @@
 //
 //------------------------------------------------------------------------------
 
+#include <QTimer>
 #include "commandparser.h"
 #include "controlwindow.h"
 
@@ -315,7 +316,7 @@ void CommandParser::executeCommandSlot(QString action)
     QString actionLower = action.toLower();
 
     if (actionLower == "measureimpedance") {
-        if (!state->running) {
+        if (!state->running && !state->controllerBusy) {
             measureImpedanceCommand();
         } else {
             emit TCPErrorSignal("MeasureImpedance cannot be executed while the board is running");
@@ -323,7 +324,7 @@ void CommandParser::executeCommandSlot(QString action)
     } else if (actionLower == "saveimpedance") {
         saveImpedanceCommand();
     } else if (actionLower == "rescanports") {
-        if (!state->running) {
+        if (!state->running && !state->controllerBusy) {
             rescanPortsCommand();
         } else {
             emit TCPErrorSignal("RescanPorts cannot be executed while the board is running");
@@ -484,8 +485,28 @@ void CommandParser::getUsedXPUIndexCommand()
         emit TCPReturnSignal("Return: UsedXPUIndex not found");
 }
 
+// The previous run is still being written to disk: start as soon as that is done.
+bool CommandParser::postponeStart(const QString& runMode)
+{
+    if (state->running || !state->controllerBusy) return false;
+    pendingRunMode = runMode;
+    return true;
+}
+
+void CommandParser::runController()
+{
+    controllerInterface->runController();
+    if (pendingRunMode.isEmpty()) return;
+    QTimer::singleShot(0, this, [this] {    // Not from here, or the stack would grow with every run.
+        const QString runMode = pendingRunMode;
+        pendingRunMode.clear();
+        if (!runMode.isEmpty()) setRunModeCommand(runMode);
+    });
+}
+
 void CommandParser::setRunModeCommand(const QString& value)
 {
+    if (value != "stop" && postponeStart(value)) return;
     if (value == "run") {
         if (state->running) {
             emit TCPErrorSignal("Board must be stopped in order to start running");
@@ -495,7 +516,7 @@ void CommandParser::setRunModeCommand(const QString& value)
         state->sweeping = false;
         emit updateGUIFromState();
         state->forceUpdate();
-        controllerInterface->runController();
+        runController();
     } else if (value == "record") {
         if (state->running) {
             emit TCPErrorSignal("Board must be stopped in order to start recording");
@@ -515,7 +536,7 @@ void CommandParser::setRunModeCommand(const QString& value)
         state->sweeping = false;
         emit updateGUIFromState();
         state->forceUpdate();
-        controllerInterface->runController();
+        runController();
     } else if (value == "trigger") {
         if (state->running) {
             emit TCPErrorSignal("Board must be stopped in order to start trigger");
@@ -535,8 +556,12 @@ void CommandParser::setRunModeCommand(const QString& value)
         state->sweeping = false;
         emit updateGUIFromState();
         state->forceUpdate();
-        controllerInterface->runController();
+        runController();
     } else if (value == "stop") {
+        if (!state->running && !pendingRunMode.isEmpty()) {
+            pendingRunMode.clear();
+            return;
+        }
         if (!state->running) {
             emit TCPErrorSignal("Board must be running in order to stop");
             return;
@@ -546,8 +571,7 @@ void CommandParser::setRunModeCommand(const QString& value)
         state->triggered = false;
         state->running = false;
         state->sweeping = false;
-        state->sorterTriggerArmed = false;  // A new run may start before sorterTriggeredRecordSlot() returns.
-        state->sorterTriggers.clear();
+        pendingRunMode.clear();
         emit updateGUIFromState();
         state->forceUpdate();
     } else

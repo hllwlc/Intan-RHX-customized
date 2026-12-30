@@ -53,6 +53,7 @@ public:
     void startRunning();
     void stopRunning();
     bool isActive() const;
+    bool needsRemainingData() const { return needsData; }   // Recording, or waiting for SpikeSort triggers.
     void close();
 
     int64_t getTotalRecordedSamples() const { return totalRecordedSamples; }
@@ -91,6 +92,7 @@ private:
     // Idle -> Requested (GUI thread, startRunning) -> Running -> Idle (this thread, after everything is written and closed).
     enum class Phase { Idle, Requested, Running };
     std::atomic<Phase> phase{Phase::Idle};
+    std::atomic<bool> needsData{false};
     std::atomic<bool> keepGoing;
     std::atomic<bool> stopThread;
     std::mutex saveManagerMutex;    // Live notes and stim amplitudes arrive on the GUI thread.
@@ -106,6 +108,7 @@ private:
 
     std::atomic<int64_t> totalRecordedSamples;
 
+    static constexpr int NoTrigger = SorterTriggerQueue::NotFound;
     int findTrigger(int numSamples, FindTriggerMode mode);
     void setStatusBarRecording(double bytesPerMinute, const QString& dateTimeStamp, int64_t totalBytesSaved);
     void setStatusBarWaitForTrigger();

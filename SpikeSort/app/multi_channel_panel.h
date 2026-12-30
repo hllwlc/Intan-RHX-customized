@@ -71,7 +71,6 @@ private:
     struct BgResult {
         std::vector<ChannelGrid::Tile> tiles;
         int cols = 8, rows = 8;
-        GlobalStats stats;
         int page = 0;
         int pages = 1;
         int start = 0;
@@ -80,6 +79,7 @@ private:
     };
     void bg_loop();
     BgResult compute_frame();
+    void show_stats(const GlobalStats& s);
     void blit_result(BgResult& r);
     int total_pages() const;
 

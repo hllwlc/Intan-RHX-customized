@@ -104,6 +104,7 @@ void SorterDataThread::run() {
             blk.num_channels = static_cast<int>(plan_.size());
             blk.block_len = n;
             blk.layout = layoutVersion_.load();
+            blk.run = fifo_->getRunNumber();
             blk.sample_rate_hz = sampleRate();
             const uint32_t raw = fifo_->getTimeStamp(WaveformFifo::ReaderSorter, 0);
             first = raw;

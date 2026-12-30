@@ -393,7 +393,7 @@ void FeaturePlot::paintEvent(QPaintEvent*) {
     for (const auto& c : center) {
         if (c.first <= 0 || c.second.second < 5) continue;
         const QPointF at = c.second.first / c.second.second + QPointF(10, -12);
-        const QRectF tag(at.x(), at.y() - 9, 40, 17);
+        const QRectF tag(at.x() + 44 > width() ? at.x() - 60 : at.x(), at.y() - 9, 40, 17);  // 靠右边时写在左侧
         p.setPen(Qt::NoPen);
         p.setBrush(QColor(8, 20, 33, 190));
         p.drawRoundedRect(tag, 3, 3);

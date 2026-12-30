@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <utility>
 
 namespace app {
 
@@ -99,7 +100,7 @@ int64_t Worker::artifacts_suppressed() const {
     return sorter_ ? sorter_->artifacts_suppressed() : 0;
 }
 
-void Worker::set_burst_trigger(bool on, const BurstConfig& cfg, std::function<void(bool, int64_t)> cb) {
+void Worker::set_burst_trigger(bool on, const BurstConfig& cfg, std::function<void(bool, int64_t, int)> cb) {
     std::lock_guard<std::mutex> lk(trig_mtx_);
     trig_on_ = on;
     trig_active_ = false;
@@ -280,12 +281,16 @@ void Worker::loop() {
                 for (const auto& s : snips)
                     if (!state_->channel_bad(s.channel_index)) ev.emplace_back(s.timestamp, s.channel_index);
                 const int64_t now = blk.timestamp_start + blk.block_len;
+                if (std::exchange(trig_run_, blk.run) != blk.run) {  // 新一轮采集，上一轮没完的放电不算数
+                    trig_.reset();
+                    trig_active_ = false;
+                }
                 const bool on = trig_.update(std::move(ev), now, sample_rate_);
                 burst_qualified_ = trig_.qualified();
                 if (on != trig_active_) {
                     trig_active_ = on;
                     if (on) ++burst_fires_;
-                    if (trig_on_ && trig_cb_) trig_cb_(on, now);
+                    if (trig_on_ && trig_cb_) trig_cb_(on, now, blk.run);
                 }
             }
         }
