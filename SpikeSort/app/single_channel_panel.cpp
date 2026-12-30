@@ -131,7 +131,7 @@ SingleChannelPanel::SingleChannelPanel(std::shared_ptr<StateStore> state, QWidge
     auto* right = new QVBoxLayout();
     right->setSpacing(8);
     scope_card_ = new Card(QStringLiteral("连续波形"), this);
-    scope_card_->set_note(QStringLiteral("最近 0.5 秒；检出的放电按单元上色，下方标形状"));
+    scope_card_->set_note(QStringLiteral("检出的放电按单元上色，下方标形状"));
     scope_ = new ScopePlot(scope_card_);
     scope_card_->body()->addWidget(scope_, 1);
     right->addWidget(scope_card_, 30);

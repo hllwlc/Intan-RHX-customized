@@ -287,9 +287,9 @@ void OverviewPanel::set_channel(int ch) {
     mid_.invalidate();
 }
 
-void OverviewPanel::set_health(double latency_ms, int queued, qint64 dropped, double fps) {
+void OverviewPanel::set_health(double latency_ms, int queued, qint64 dropped) {
     dropped_ = dropped;
-    health_text_ = QStringLiteral("每块算 %1 ms · 积压 %2 块 · %3 帧/秒").arg(latency_ms, 0, 'f', 2).arg(queued).arg(fps, 0, 'f', 0);
+    health_text_ = QStringLiteral("每块算 %1 ms · 积压 %2 块").arg(latency_ms, 0, 'f', 2).arg(queued);
 }
 
 void OverviewPanel::refresh_numbers() {

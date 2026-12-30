@@ -68,6 +68,8 @@ void SpikeSortModule::showWindow() {
         window_ = new SorterModuleWindow(state_, thread_.get(), sysState_, parentWidget_);
         connect(ci_->saveThread(), &SaveToDiskThread::sorterTriggerRecorded, window_, &SorterModuleWindow::onRecordingTriggered,
                 Qt::QueuedConnection);
+        connect(ci_->saveThread(), &SaveToDiskThread::diskSpace, window_, &SorterModuleWindow::onDiskSpace, Qt::QueuedConnection);
+        connect(ci_->saveThread(), &SaveToDiskThread::error, window_, &SorterModuleWindow::onSaveError, Qt::QueuedConnection);
     }
     window_->show();
     window_->raise();

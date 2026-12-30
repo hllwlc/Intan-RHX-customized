@@ -63,6 +63,8 @@ public:
     void startSorting();
     void stopSorting();
     void onRecordingTriggered(qint64 rhxTimestamp, const QString& fileStamp, bool newSegment);
+    void onDiskSpace(double gigabytes, double minutes);
+    void onSaveError(const QString& html);  // RHX 会弹自己的框，这里在本窗口也留一条，全屏时不会漏看
 
 protected:
     void closeEvent(QCloseEvent* event) override;
@@ -114,7 +116,7 @@ private:
 
     // 输出
     void notify(const QString& title, const QString& text);  // 不阻塞的提示框
-    void say(const QString& text, bool warn = false);        // 顶栏下方的提示条，几秒后自己收起
+    void say(const QString& text, bool warn = false, int seconds = 0);        // 顶栏下方的提示条，几秒后自己收起
     void startLog(const QString& path);
     bool saveUnitTable(const QString& path);
     QString outputFolder() const;
@@ -182,6 +184,8 @@ private:
     QPointer<QMessageBox> close_box_;
     bool was_running_ = false, was_recording_ = false;
     QElapsedTimer run_clock_, rec_clock_;
+    double disk_gb_ = -1, disk_min_ = -1;
+    bool disk_warned_ = false;
     bool demo_was_fullscreen_ = false, demo_ = false;
 
     // 状态栏

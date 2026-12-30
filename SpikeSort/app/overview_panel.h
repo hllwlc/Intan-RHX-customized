@@ -76,7 +76,7 @@ public:
     void set_channel(int ch);
     void set_map(const ChannelMap& map);
     void set_trigger(int line, bool rising);
-    void set_health(double latency_ms, int queued, qint64 dropped, double fps);
+    void set_health(double latency_ms, int queued, qint64 dropped);
     void refresh();
     ArrayScene* scene() const { return scene_; }
     LiveRaster* raster() const { return raster_; }

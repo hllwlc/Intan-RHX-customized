@@ -63,6 +63,7 @@ public:
 
 signals:
     void setStatusBar(QString);
+    void diskSpace(double freeGigabytes, double minutesLeft);   // While recording; negative if unknown.
     void setTimeLabel(QString);
     void sendSetCommand(QString, QString);
     void error(QString);

@@ -28,6 +28,7 @@
 #include <QStandardPaths>
 #include <QStatusBar>
 #include <QStringListModel>
+#include <QTextDocument>
 #include <QTimer>
 #include <QToolButton>
 #include <QUrl>
@@ -771,12 +772,28 @@ void SorterModuleWindow::notify(const QString& title, const QString& text) {
     show_without_blocking(box);
 }
 
-void SorterModuleWindow::say(const QString& text, bool warn) {
+void SorterModuleWindow::say(const QString& text, bool warn, int seconds) {
     notice_->setStyleSheet(QString("QFrame#Notice{background:%1;border:1px solid %2;border-radius:5px;}")
                                .arg(warn ? "#33291a" : "#12313a", warn ? app::theme::ACCENT_AMBER : "#2f7f80"));
     notice_text_->setText((warn ? QStringLiteral("△　") : QStringLiteral("ⓘ　")) + text);
     notice_->show();
-    notice_timer_->start(warn ? 12000 : 8000);
+    notice_timer_->start(1000 * (seconds > 0 ? seconds : warn ? 12 : 8));
+}
+
+void SorterModuleWindow::onSaveError(const QString& html) {
+    QTextDocument plain;
+    plain.setHtml(html);
+    say(QStringLiteral("<b>录音没有在写盘。</b>") + plain.toPlainText().simplified().toHtmlEscaped(), true, 600);
+}
+
+void SorterModuleWindow::onDiskSpace(double gigabytes, double minutes) {
+    disk_gb_ = gigabytes;
+    disk_min_ = minutes;
+    constexpr double kWarnMinutes = 30;
+    if (minutes >= 0 && minutes < kWarnMinutes && !disk_warned_) {
+        disk_warned_ = true;
+        say(QStringLiteral("录音盘只剩 %1 GB，按现在的速度约 %2 分钟后写满").arg(gigabytes, 0, 'f', 1).arg(minutes, 0, 'f', 0), true, 60);
+    }
 }
 
 QString SorterModuleWindow::outputFolder() const {
@@ -981,7 +998,7 @@ void SorterModuleWindow::updateRecordState() {
     using State = app::StatusLamp::State;
     const bool running = rhx_->running, recording = running && rhx_->recording;
     if (running && !was_running_) run_clock_.start();
-    if (recording && !was_recording_) rec_clock_.start();
+    if (recording && !was_recording_) { rec_clock_.start(); disk_min_ = -1; disk_warned_ = false; }
     was_running_ = running;
     was_recording_ = recording;
     if (waiting_ && running) saw_running_ = true;
@@ -993,8 +1010,12 @@ void SorterModuleWindow::updateRecordState() {
     const int have = worker_ ? worker_->burst_qualified() : 0, need = trig_channels_->value();
     const QString run = app::hud::duration(run_clock_.isValid() && running ? run_clock_.elapsed() / 1000.0 : 0);
     const QString rec = app::hud::duration(rec_clock_.isValid() && recording ? rec_clock_.elapsed() / 1000.0 : 0);
-    if (recording && waiting_) lamp_->set(State::Recording, QStringLiteral("正在录 第 %1 段").arg(std::max(1, trigger_count_)), rec);
-    else if (recording) lamp_->set(State::Recording, QStringLiteral("正在录音"), rec + "  " + rhx_->filename->getBaseFilename());
+    const QString room = disk_min_ < 0 ? QString() : disk_min_ < 120 ? QStringLiteral(" · 盘还够 %1 分钟").arg(disk_min_, 0, 'f', 0)
+                                                                     : QStringLiteral(" · 盘还够 %1 小时").arg(disk_min_ / 60, 0, 'f', 0);
+    lamp_->setToolTip(recording ? QStringLiteral("录到：%1/%2%3").arg(rhx_->filename->getPath(), rhx_->filename->getBaseFilename(),
+                                      disk_gb_ < 0 ? QString() : QStringLiteral("\n盘上还剩 %1 GB").arg(disk_gb_, 0, 'f', 1)) : QString());
+    if (recording && waiting_) lamp_->set(State::Recording, QStringLiteral("正在录 第 %1 段").arg(std::max(1, trigger_count_)), rec + room);
+    else if (recording) lamp_->set(State::Recording, QStringLiteral("正在录音"), rec + room);
     else if (waiting_) lamp_->set(State::Armed, QStringLiteral("等待放电"), QStringLiteral("达标 %1/%2 道 · 已录 %3 段").arg(have).arg(need).arg(trigger_count_));
     else if (frozen_) lamp_->set(State::Frozen, QStringLiteral("画面已冻结"), running ? QStringLiteral("后台仍在采集") : QStringLiteral("采集已停"));
     else if (running) lamp_->set(State::Running, QStringLiteral("采集中，没有录音"), run);
@@ -1039,7 +1060,7 @@ void SorterModuleWindow::updateStatus() {
         artifact_label_->setVisible(artifact_reject_check_->isChecked());
         if (worker_->log().active())
             log_btn_->setText(QStringLiteral("停止导出（已写 %1）").arg(worker_->log().written()));
-        overview_->set_health(worker_->latency_ms(), worker_->queued(), lost, fps_);
+        overview_->set_health(worker_->latency_ms(), worker_->queued(), lost);
     }
     const double notch = rhx_->notchFreq->getNumericValue();
     spectrum_->set_notch(notch);

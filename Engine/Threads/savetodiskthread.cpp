@@ -450,7 +450,9 @@ void SaveToDiskThread::setStatusBarRecording(double bytesPerMinute, const QStrin
         freeSpaceTimer.start();
     }
     QString space;
-    if (freeDiskBytes >= 0 && bytesPerMinute > 0.0) {
+    const bool spaceKnown = freeDiskBytes >= 0 && bytesPerMinute > 0.0;
+    emit diskSpace(spaceKnown ? freeDiskBytes / (1024.0 * 1024.0 * 1024.0) : -1.0, spaceKnown ? freeDiskBytes / bytesPerMinute : -1.0);
+    if (spaceKnown) {
         space = tr("  Disk free / 磁盘剩余: ") + QString::number(freeDiskBytes / (1024.0 * 1024.0 * 1024.0), 'f', 1) +
                 tr(" GB, about ") + QString::number(freeDiskBytes / bytesPerMinute, 'f', 0) + tr(" min left.");
     }
