@@ -74,9 +74,16 @@ void SaveToDiskThread::run()
     const int NumSamples = RHXDataBlock::samplesPerDataBlock(state->getControllerTypeEnum());
     double bytesPerMinute = 0.0;    // exceeds the range of int at 1024 channels, 30 kS/s
     const QString writeErrorMessage = tr("<b>Recording stopped: cannot write to disk / 写盘失败，已停止录音</b>"
-                                         "<p>The disk may be full or disconnected. Data recorded before this point has been saved.</p>"
-                                         "<p>录音盘可能满了或者断开了。停止之前的数据已经存下。请换一个盘或腾出空间后再录。</p>");
+                                         "<p>The disk may be full or disconnected. Data recorded earlier is on disk, but the last moments (or the last minute, if the drive was unplugged) may be missing.</p>"
+                                         "<p>录音盘可能满了或者断开了。前面录的数据在盘上，但最后一小段可能没写进去；拔掉过硬盘的话请检查文件能否打开。请换一个盘或腾出空间后再录。</p>");
     bool writeErrorReported = false;
+    // Without this check, RHX keeps showing "recording" while every new sample is lost.
+    auto reportWriteFailure = [&](bool stopRunning) {
+        if (!SaveFile::takeWriteFailure() || writeErrorReported) return;
+        writeErrorReported = true;
+        emit error(writeErrorMessage);
+        if (stopRunning) emit sendSetCommand("RunMode", "Stop");
+    };
     const QString saveFileErrorMessage = "Could not open save file(s). Please check that the provided filename is valid, the provided path location exists, and that the location doesn't require elevated permissions to write to.";
     updateTriggerWaveformPointers();
 
@@ -117,10 +124,10 @@ void SaveToDiskThread::run()
                 bool lastRead = (playbackBlocks - blocksWritten) == 1;
                 //bool lastRead = true;
 
-                if (!state->recording) writeErrorReported = false;
                 if (!isRecording && state->recording) {     // Manual start recording.
 //                    cout << "MANUAL START RECORD" << EndOfLine;
                     SaveFile::takeWriteFailure();   // Forget any failure left over from the previous recording.
+                    writeErrorReported = false;
                     if (!saveManager->openAllSaveFiles()) {
                         emit error(saveFileErrorMessage);
                         emit sendSetCommand("RunMode", "Stop");
@@ -154,6 +161,7 @@ void SaveToDiskThread::run()
                             state->triggerSet = false;
                             state->recording = true;
                             SaveFile::takeWriteFailure();
+                            writeErrorReported = false;
                             if (!saveManager->openAllSaveFiles()) {
                                 emit error(saveFileErrorMessage);
                                 emit sendSetCommand("RunMode", "Stop");
@@ -204,12 +212,7 @@ void SaveToDiskThread::run()
                     if (isRecording) {
                         // Save new data to disk.
                         int64_t totalBytesWritten = saveManager->writeToSaveFiles(NumSamples);
-                        if (SaveFile::takeWriteFailure() && !writeErrorReported) {
-                            // Without this check, RHX keeps showing "recording" while every new sample is lost.
-                            writeErrorReported = true;
-                            emit error(writeErrorMessage);
-                            emit sendSetCommand("RunMode", "Stop");
-                        }
+                        reportWriteFailure(true);
                         if (statusBarUpdateTimer.elapsed() >= 250) {  // Update status bar every 250 msec.
                             setStatusBarRecording(bytesPerMinute, saveManager->saveFileDateTimeStamp(), totalBytesWritten);
                             statusBarUpdateTimer.restart();
@@ -241,6 +244,7 @@ void SaveToDiskThread::run()
                                 state->recording = false;
                                 saveManager->closeAllSaveFiles();
                                 isRecording = false;
+                                reportWriteFailure(true);   // The last buffer is only written when files are closed.
 
                                 if (state->playTriggerSound->getValue()) {
                                     emit triggerEnd();
@@ -300,6 +304,7 @@ void SaveToDiskThread::run()
             if (isRecording) {
 //                cout << "MANUAL STOP RECORD; CLOSING SAVE FILE" << EndOfLine;
                 saveManager->closeAllSaveFiles();
+                reportWriteFailure(false);
                 // isRecording = false;
             }
             running = false;

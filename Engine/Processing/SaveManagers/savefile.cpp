@@ -425,7 +425,10 @@ void SaveFile::close()
 
 void SaveFile::flush()
 {
-    if (!dataStream) return;
+    if (!dataStream) {
+        bufferIndex = 0;    // Never let the buffer overrun if the file could not be reopened.
+        return;
+    }
     if (dataStream->writeRawData(buffer, bufferIndex) != bufferIndex || dataStream->status() != QDataStream::Ok) {
         writeFailed = true;
     }
@@ -453,6 +456,7 @@ void SaveFile::forceFlush()
     }
 
     if (!file->open(QIODevice::Append)) {
+        writeFailed = true;
         std::cerr << "SaveFile:: Cannot open file " << fileName.toStdString() << " for writing: " <<
                 qPrintable(file->errorString()) << '\n';
         if (file) delete file;

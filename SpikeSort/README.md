@@ -85,9 +85,9 @@ SorterModuleWindow QTimer(40ms，关窗即停) → 仅刷新当前标签页 → 
 - 发放率分母是真正分选过的时长（扣掉丢块）；单元的分母从它首次出现算起。
 - 触发录制的 `.rhd` 以触发时刻为 0，与事件 CSV 差一个每段不同的固定值，记在 `*_录音对照.csv`。
 - 坏道（噪声 > 3 倍参考值；或 < 1/4 参考值且 < 3 µV；或接近 0）单列，不进中位数、活跃排名和放电触发。
-  参考值平时是中位数；一半左右的通道乱跳、中位数被带偏时改用下四分位数。
+  参考值平时是中位数；一半以上通道松掉乱跳、中位数超过 60 µV 且是下四分位数的 3 倍以上时，改用下四分位数。
 - 单元跨次建模的编号按「形状＋大小」一起比对（`template_distance`），不能只比形状，否则同一道上大小不同的单元会串号。
-- 特大波形（范数超过中位数 3 倍，多半是刺激伪迹）：少到凑不成单元的不参与建模，其余在算主成分时压低分量。
+- 特大波形（多半是刺激伪迹）：不到 8% 又比其余波形大 3 倍以上的不参与建模；其余范数超过中位数 3 倍的，算主成分时压低分量。
 - 评定规则只有一份：`grade_unit()`。波形清楚但放电还少的记「暂定合格」，与「合格」分开计数。
 
 ## 3. RHX 核心的钩子
@@ -99,12 +99,12 @@ SorterModuleWindow QTimer(40ms，关窗即停) → 仅刷新当前标签页 → 
 | `Engine/Processing/controllerinterface.h` | `getWaveformFifo()` 公有 accessor | 读线程访问私有 `waveformFifo` |
 | `Engine/Processing/systemstate.h` | `sorterTriggerArmed / sorterTriggerActive` | 放电触发信号 |
 | `Engine/Processing/commandparser.cpp` | `stop` 时清掉放电触发 | 停止后马上重新采集也不会串用 |
-| `Engine/Processing/SaveManagers/savefile.{h,cpp}`、`Engine/Threads/savetodiskthread.{h,cpp}` | 检查每次写盘是否成功；失败就停录并弹出说明；状态栏加「磁盘剩余、约还能录几分钟」 | 原版在录音盘写满或断开后不停录也不提示，之后的数据全丢 |
+| `Engine/Processing/SaveManagers/savefile.{h,cpp}`、`Engine/Threads/savetodiskthread.{h,cpp}` | 写盘和关文件时检查是否成功；失败就停录并弹出说明；状态栏加「磁盘剩余、约还能录几分钟」 | 原版在录音盘写满或断开后不停录也不提示，之后的数据全丢 |
 | `Engine/Threads/savetodiskthread.{h,cpp}` | `findTrigger()` 开头一个分支、状态栏文字、`sorterTriggerRecorded` 信号 | armed 时用放电触发，其余逻辑（触发前缓冲、收尾、再次等待）沿用 RHX |
 | `GUI/Windows/controlwindow.{h,cpp}` | `sorterTriggeredRecordSlot()` | 覆盖确认 → 置 armed → 触发录制，采集停止后自动清除 |
 | `GUI/Windows/controlwindow.cpp` | include + `toolsMenu->addAction(SpikeSortModule::menuAction(...))` | 加菜单项，并启动常驻读线程 |
 
-`controllerinterface.cpp`、`main.cpp` 均**未改动**：窗口由模块单例持有，
+`main.cpp` **未改动**，`controllerinterface.cpp` 只加一行（停采时把写盘线程的报错送到界面）：窗口由模块单例持有，
 读线程靠 `requestReadNewData` 返回值感知运行/停止，RHX 的 `resetBuffer/pauseBuffer` 泛型遍历自动覆盖新 reader。
 
 ## 4. 构建

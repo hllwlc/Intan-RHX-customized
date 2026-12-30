@@ -996,6 +996,7 @@ void ControllerInterface::runController()
     while (saveToDiskThread->isActive()) {
         qApp->processEvents();
     }
+    qApp->processEvents();  // Deliver any error the save thread reported while closing its files.
 
     waveformFifo->pauseBuffer();
 

@@ -133,7 +133,9 @@ std::vector<SpikeSnippet> StreamingDetector::process_block(
         }
     } else {
         next_allowed_ts_.clear();
-        quiet_until_ = INT64_MIN;  // 时间戳可能从头计，旧的截止时刻作废
+        // 时间戳可能从头计：上一段留下的事件和截止时刻都作废，否则旧伪迹会把新数据一直挡掉。
+        recent_.clear();
+        quiet_until_ = INT64_MIN;
         comb_len = T;
         combined_ts_start = block.timestamp_start;
         min_cross_idx = p_.pre_samples;
