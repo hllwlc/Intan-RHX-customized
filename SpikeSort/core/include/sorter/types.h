@@ -16,6 +16,7 @@ struct WaveformBlock {
     int num_channels = 0;
     int block_len = 0;
     // 随块捎带的数据，分选核心不用，可为空：
+    int32_t layout = 0;                     // 读这一块时的通道表版本
     std::vector<uint16_t> digital_in;       // (T,) 16 路数字输入，每路一位
     int32_t wide_channel = -1;              // 当前关注通道的宽带波形（频谱用）
     std::vector<float> wide_uv;             // (T,)

@@ -24,7 +24,7 @@ class ResponseMap : public QWidget {
     Q_OBJECT
 public:
     explicit ResponseMap(QWidget* parent = nullptr);
-    void set_data(ResponseResult r, std::vector<std::string> names, std::vector<char> bad, double mask_ms, bool sort_by_peak);
+    void set_data(ResponseResult r, std::vector<std::string> names, std::vector<char> bad, double mask_ms, bool sort_by_peak, bool both_ways);
     void set_selected(int ch) { selected_ = ch; update(); }
     int channel_at(double y) const;
 
@@ -44,6 +44,8 @@ private:
     std::vector<std::string> names_;
     std::vector<char> bad_;
     std::vector<int> order_;      // 第几行是哪一道
+    std::vector<int> row_channel_;  // 每一行像素里最强的那道，提示和点选用
+    bool both_ = false;           // 增强、减弱都画
     std::vector<float> value_;    // 与 counts 同形状，Hz，已减基线
     double mask_ms_ = 0;
     float max_ = 1;
@@ -74,7 +76,7 @@ public:
     void set_state(std::shared_ptr<StateStore> state);
     void set_channel(int ch);
     void refresh();
-    ResponseConfig config() const { return cfg_; }
+    ResponseConfig config() const { return state_->response_config(); }
 
 signals:
     void channelSelected(int ch);
@@ -86,13 +88,14 @@ private:
     void update_lines();
 
     std::shared_ptr<StateStore> state_;
-    ResponseConfig cfg_;
-    bool auto_line_ = true;       // 还没人手动选过触发线：自动用第一路有边沿的
+    int shown_line_ = -2;         // 上次通知总览画的是哪条触发线
+    bool shown_rising_ = true;
+    int wanted_line_ = -1;        // 人亲手选过的触发线；-1 表示自动用第一路有边沿的
     int channel_ = 0;
     std::vector<int> lines_;
     QComboBox *line_, *edge_, *window_, *bin_, *unit_;
     QDoubleSpinBox *mask_, *gap_;
-    QPushButton* sort_;
+    QPushButton *sort_, *both_;
     QLabel* status_;
     Card *map_card_, *trial_card_, *psth_card_;
     ResponseMap* map_;

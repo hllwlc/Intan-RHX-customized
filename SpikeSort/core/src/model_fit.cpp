@@ -211,7 +211,7 @@ bool bayes_em(const std::vector<float>& X, int N, int D, int k,
         }
     }
     means = nm; vars = nv; weights = nw;
-    for (int n = 0; n < N; ++n) labels[n] = remap[labels[n]] >= 0 ? remap[labels[n]] : 0;
+    for (int n = 0; n < N; ++n) labels[n] = remap[labels[n]];  // 被剪掉的组记 -1，后面的计数和平均都跳过
     return true;
 }
 
@@ -324,7 +324,7 @@ FitResult fit_model(const std::vector<float>& snapshot, int total, int W,
 
     // 鏈夋晥绨?+ 鎸夋尝褰㈠箙鍊兼帓搴忋€?
     std::vector<int> cnt(K, 0);
-    for (int l : labels) cnt[l]++;
+    for (int l : labels) if (l >= 0) cnt[l]++;
     std::vector<int> valid;
     for (int c = 0; c < K; ++c) if (cnt[c] >= min_count) valid.push_back(c);
     if (valid.empty()) return res;
@@ -387,27 +387,37 @@ FitResult fit_model(const std::vector<float>& snapshot, int total, int W,
     std::vector<int32_t> used;
     auto is_used = [&](int32_t u) { return std::find(used.begin(), used.end(), u) != used.end(); };
     std::vector<int32_t> group_uid(ng, -1);
-    // 新旧单元对号：形状和大小一起比，从最像的一对开始配。同一道上常有形状相近、大小不同的单元，
-    // 只比形状会在每次重新建模时串号。
+    // 新旧单元对号：形状和大小一起比，求总代价最小的整体配法；差得超过门槛的宁可算新单元。
+    // 逐对贪心会让一对抢走别人的编号：两个单元一起变大时，大的那个反而被当成新单元。
     std::vector<int> group_rep(ng, -1);
     for (int g = 0; g < ng; ++g)
         for (int c : valid)
             if (group[c] == g && (group_rep[g] < 0 || cnt[c] > cnt[group_rep[g]])) group_rep[g] = c;
-    while (true) {
-        float best = kSameUnit;
-        int best_group = -1;
-        int32_t best_uid = -1;
-        for (int g = 0; g < ng; ++g) {
-            if (group_uid[g] >= 0) continue;
-            for (const auto& uc : prev_centers) {
-                if (is_used(uc.first)) continue;
-                const float d = template_distance(nc[group_rep[g]].data(), uc.second.data(), W);
-                if (d < best) { best = d; best_group = g; best_uid = uc.first; }
+    const size_t masks = size_t{1} << ng, old_n = prev_centers.size();
+    std::vector<std::vector<float>> cost(old_n + 1, std::vector<float>(masks, 1e30f));  // 处理完前 j 个旧单元、已配好 mask 里的新组
+    std::vector<std::vector<int8_t>> pick(old_n + 1, std::vector<int8_t>(masks, -1));
+    cost[0][0] = 0.0f;
+    for (size_t j = 0; j < old_n; ++j) {
+        std::vector<float> dist(ng);
+        for (int g = 0; g < ng; ++g) dist[g] = template_distance(nc[group_rep[g]].data(), prev_centers[j].second.data(), W);
+        for (size_t m = 0; m < masks; ++m) {
+            if (cost[j][m] >= 1e30f) continue;
+            if (cost[j][m] < cost[j + 1][m]) { cost[j + 1][m] = cost[j][m]; pick[j + 1][m] = -1; }
+            for (int g = 0; g < ng; ++g) {
+                if ((m >> g & 1) || dist[g] >= kSameUnit) continue;
+                const size_t to = m | size_t{1} << g;
+                const float c = cost[j][m] + dist[g] - kSameUnit;  // 没配上的新组各罚 kSameUnit，这里按差额记
+                if (c < cost[j + 1][to]) { cost[j + 1][to] = c; pick[j + 1][to] = static_cast<int8_t>(g); }
             }
         }
-        if (best_group < 0) break;
-        group_uid[best_group] = best_uid;
-        used.push_back(best_uid);
+    }
+    size_t mask = static_cast<size_t>(std::min_element(cost[old_n].begin(), cost[old_n].end()) - cost[old_n].begin());
+    for (size_t j = old_n; j > 0; --j) {
+        const int g = pick[j][mask];
+        if (g < 0) continue;
+        group_uid[g] = prev_centers[j - 1].first;
+        used.push_back(group_uid[g]);
+        mask ^= size_t{1} << g;
     }
     for (int g = 0; g < ng; ++g) {
         if (group_uid[g] >= 0) continue;

@@ -2,6 +2,8 @@
 #ifndef APP_THEME_H
 #define APP_THEME_H
 
+#include <algorithm>
+#include <cmath>
 #include <QColor>
 #include <QFont>
 #include <QString>
@@ -63,6 +65,24 @@ inline QColor heat_color(float t) {
     return QColor(mix(1), mix(2), mix(3));
 }
 
+// 双向色：−1 蓝、0 底色、+1 黄；红绿色弱也分得开。
+inline QColor diverging_color(float t) {
+    static const int low[][3] = {{16, 38, 58}, {44, 112, 214}, {176, 214, 255}}, high[][3] = {{16, 38, 58}, {196, 124, 28}, {255, 222, 140}};
+    const auto& s = t < 0 ? low : high;
+    const float q = 2.0f * std::min(1.0f, t < 0 ? -t : t);
+    const int i = q < 1.0f ? 0 : 1;
+    const float f = q - i;
+    auto mix = [&](int c) { return static_cast<int>(s[i][c] + f * (s[i + 1][c] - s[i][c])); };
+    return QColor(mix(0), mix(1), mix(2));
+}
+
+// 写在色块上的字：按相对亮度选深字或浅字，两种都保证看得清。
+inline QColor ink_on(const QColor& bg) {
+    auto lin = [](double v) { return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); };
+    const double y = 0.2126 * lin(bg.redF()) + 0.7152 * lin(bg.greenF()) + 0.0722 * lin(bg.blueF());
+    return y > 0.18 ? QColor("#081421") : QColor("#eaf4fd");
+}
+
 inline QString stylesheet() {
     return QStringLiteral(R"(
 QMainWindow, QDialog, QMessageBox, QFileDialog { background-color: #0b1622; }
@@ -85,6 +105,8 @@ QPushButton, QToolButton {
     border: 1px solid #344b60; border-radius: 5px; padding: 4px 12px; min-height: 20px;
 }
 QWidget#TopBar QPushButton, QWidget#TopBar QToolButton { padding: 4px 9px; }
+QToolButton#Shut { padding: 0px 7px; min-height: 16px; border: none; background: transparent; font-size: 15px; }
+QToolButton#Shut:hover { background-color: #24485a; }
 QWidget#TopBar QToolButton#Arrow { padding: 4px 2px; }
 QPushButton:hover, QToolButton:hover { background-color: #1b3547; border-color: #51838b; }
 QPushButton:pressed, QToolButton:pressed { background-color: #215965; }

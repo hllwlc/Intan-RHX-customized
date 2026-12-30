@@ -58,7 +58,7 @@ void PsdPlot::paintEvent(QPaintEvent*) {
     QPainter p(this);
     p.fillRect(rect(), QColor(theme::BG_PLOT));
     if (psd_.empty()) { hud::placeholder(p, rect(), empty_); return; }
-    const QRectF a(44, 10, width() - 56, height() - 44);
+    const QRectF a(44, 14, width() - 56, height() - 48);
     const double df = fs_ / (2.0 * (psd_.size() - 1)), l0 = std::log10(lo_), l1 = std::log10(hi_);
     auto xof = [&](double f) { return a.left() + a.width() * (log_ ? (std::log10(f) - l0) / (l1 - l0) : (f - lo_) / (hi_ - lo_)); };
     auto yof = [&](float db) { return a.top() + a.height() * std::clamp((top_ - db) / (top_ - bottom_), 0.0f, 1.0f); };
@@ -83,6 +83,7 @@ void PsdPlot::paintEvent(QPaintEvent*) {
         p.drawText(QRectF(xof(f) - 28, a.bottom() + 4, 56, 14), Qt::AlignHCenter, f >= 1000 ? QStringLiteral("%1k").arg(f / 1000, 0, 'g', 3) : QString::number(f, 'g', 3));
     }
     p.setFont(theme::font(10));
+    p.drawText(QRectF(4, 0, 40, 12), Qt::AlignLeft, "dB");
     p.drawText(QRectF(a.left(), a.bottom() + 18, a.width(), 14), Qt::AlignHCenter, QStringLiteral("频率 Hz"));
     p.setRenderHint(QPainter::Antialiasing);
     if (mains_ > 0) {
@@ -170,7 +171,7 @@ void Waterfall::push(const std::vector<float>& psd, double fs, double hi_hz, dou
 void Waterfall::paintEvent(QPaintEvent*) {
     QPainter p(this);
     p.fillRect(rect(), QColor(theme::BG_PLOT));
-    const QRectF a(44, 8, width() - 56, height() - 30);
+    const QRectF a(44, 18, width() - 44 - 66, height() - 40);
     if (filled_ == 0) { hud::placeholder(p, rect(), QStringLiteral("等待宽带波形")); return; }
     p.setRenderHint(QPainter::SmoothPixmapTransform);
     const double cw = a.width() / kFallCols;
@@ -180,11 +181,27 @@ void Waterfall::paintEvent(QPaintEvent*) {
     p.drawImage(QRectF(a.left(), a.top(), (kFallCols - head_) * cw, a.height()), image_, QRectF(head_, 0, kFallCols - head_, kFallRows));
     if (head_ > 0) p.drawImage(QRectF(a.left() + (kFallCols - head_) * cw, a.top(), head_ * cw, a.height()), image_, QRectF(0, 0, head_, kFallRows));
     p.restore();
+    const double have = std::min(1.0, (filled_ + lag_) / kFallCols), none = a.width() * (1.0 - have);
+    if (none > 2) {  // 还没有数据的一段铺斜纹，和点阵页一样
+        p.fillRect(QRectF(a.left(), a.top(), none, a.height()), QBrush(QColor(120, 150, 175, 40), Qt::BDiagPattern));
+        p.setPen(QColor(theme::PLOT_MUTED));
+        p.setFont(theme::font(11));
+        if (none > 110) p.drawText(QRectF(a.left() + 8, a.top() + 6, none, 16), QStringLiteral("还没有数据"));
+    }
+    const QRectF bar(width() - 54, a.top(), 11, a.height());
+    for (int i = 0; i < static_cast<int>(bar.height()); ++i)
+        p.fillRect(QRectF(bar.left(), bar.bottom() - i - 1, bar.width(), 1.3), theme::heat_color(i / static_cast<float>(bar.height())));
+    p.setFont(theme::num_font(10, false));
+    p.setPen(QColor(theme::PLOT_MUTED));
+    p.drawText(QRectF(bar.left() - 14, 2, 66, 14), Qt::AlignLeft, "dB");
+    p.drawText(QRectF(bar.right() + 3, bar.top() - 6, 38, 14), Qt::AlignLeft, QString::number(std::lround(top_)).replace('-', QChar(0x2212)));
+    p.drawText(QRectF(bar.right() + 3, bar.bottom() - 9, 38, 14), Qt::AlignLeft, QString::number(std::lround(top_ - 55)).replace('-', QChar(0x2212)));
+    p.drawText(QRectF(0, 2, 40, 14), Qt::AlignRight, "Hz");
     p.setFont(theme::num_font(10, false));
     p.setPen(QColor(theme::PLOT_MUTED));
     for (int k = 0; k <= 4; ++k) {
         const double y = a.bottom() - a.height() * k / 4, f = hi_ * k / 4;
-        p.drawText(QRectF(0, y - 7, 40, 14), Qt::AlignRight | Qt::AlignVCenter, f >= 1000 ? QStringLiteral("%1k").arg(f / 1000, 0, 'g', 3) : QString::number(f, 'f', 0));
+        p.drawText(QRectF(0, y - (k == 0 ? 11 : 7), 40, 14), Qt::AlignRight | Qt::AlignVCenter, f >= 1000 ? QStringLiteral("%1k").arg(f / 1000, 0, 'g', 3) : QString::number(f, 'f', 0));
         const double x = a.left() + a.width() * k / 4;
         p.drawText(QRectF(x - 40, a.bottom() + 5, k == 4 ? 46 : 80, 14), k == 4 ? Qt::AlignRight : Qt::AlignHCenter,
                    k == 4 ? QStringLiteral("现在") : QStringLiteral("−%1 s").arg(kFallCols * step_s_ * (4 - k) / 4, 0, 'g', 3));
@@ -224,7 +241,7 @@ SpectrumPanel::SpectrumPanel(std::shared_ptr<StateStore> state, QWidget* parent)
     psd_card_->body()->addWidget(psd_, 1);
     top->addWidget(psd_card_, 58);
     rhythm_card_ = new Card(QStringLiteral("放电节律谱"), this);
-    rhythm_card_->set_note(QStringLiteral("放电时刻序列的功率谱；出现尖峰说明放电有固定节奏"));
+    rhythm_card_->set_note(QStringLiteral("放电时刻的功率谱，dB（相对 1 Hz²/Hz）；尖峰说明有固定节奏"));
     rhythm_ = new PsdPlot(rhythm_card_);
     rhythm_->set_empty_text(QStringLiteral("放电还不够，至少要 50 次、约 5 秒"));
     rhythm_card_->body()->addWidget(rhythm_, 1);
@@ -246,10 +263,15 @@ void SpectrumPanel::set_channel(int ch) {
 
 void SpectrumPanel::refresh() {
     int wide = -1;
-    const double fs = state_->sample_rate(), hi = range_->currentData().toDouble();
+    const double fs = state_->sample_rate(), hi = std::min(range_->currentData().toDouble(), fs / 2);
     const int64_t now = state_->now();
     const auto step = static_cast<int64_t>(0.1 * fs);  // 每 0.1 秒数据出一列
-    if (hi != fall_hz_) { fall_hz_ = hi; last_t_ = -1; fall_->reset(); }
+    if (hi != fall_hz_ || state_->segment() != segment_) {  // 换量程、清数据、换算法都从头画，旧的不留在图上
+        fall_hz_ = hi;
+        segment_ = state_->segment();
+        last_t_ = -1;
+        fall_->reset();
+    }
     // 刚进这一页、刚切通道或刚换量程时，从缓存里把最近 30 秒补回来；每次刷新最多补几列，不卡界面。
     if (now < last_t_) fall_->reset();  // 清过数据，时钟从头走
     if (last_t_ < 0 || now < last_t_ || now - last_t_ > kFallCols * step) last_t_ = std::max<int64_t>(0, now - kFallCols * step);
@@ -271,6 +293,7 @@ void SpectrumPanel::refresh() {
     rhythm_card_->set_title(QStringLiteral("%1 放电节律谱").arg(name));
     fall_card_->set_title(QStringLiteral("%1 时频图").arg(name));
     const auto x = state_->wide_trace(wide, 65536);
+    psd_card_->set_note(QStringLiteral("宽带波形，最近 %1 秒平均，dB（相对 1 µV²/Hz）").arg(x.size() / fs, 0, 'f', 1));
     const double mains = mains_->currentData().toDouble();
     std::vector<float> psd;
     if (wide == channel_) psd = welch_psd(x, fs, 16384);

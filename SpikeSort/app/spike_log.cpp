@@ -21,6 +21,7 @@ bool SpikeLog::start(std::FILE* file, std::vector<std::string> names, double sam
     exposure_.clear();
     if (std::fputs("\xEF\xBB\xBF" "run,segment,rhx_timestamp,time_s,channel,unit,peak_uV\n", file_) < 0) failed_ = true;
     active_ = true;
+    session_ = ++sessions_;
     thread_ = std::thread([this] { loop(); });
     return true;
 }
@@ -28,16 +29,19 @@ bool SpikeLog::start(std::FILE* file, std::vector<std::string> names, double sam
 void SpikeLog::stop() {
     {
         std::lock_guard<std::mutex> lk(mtx_);
+        session_ = 0;  // 先关收件口，再把已收下的写完
+        active_ = false;
         stop_ = true;
     }
     cv_.notify_all();
     if (thread_.joinable()) thread_.join();
-    active_ = false;
 }
 
-void SpikeLog::push(const std::vector<SpikeRow>& rows) {
-    if (!active_ || rows.empty()) return;
+void SpikeLog::push(int session, const std::vector<SpikeRow>& rows, int segment, int64_t samples, int block_len) {
+    if (session == 0) return;
     std::lock_guard<std::mutex> lk(mtx_);
+    if (session != session_) return;
+    exposure_.try_emplace(segment, samples - block_len, samples).first->second.second = samples;
     if (pending_.size() + rows.size() > kMaxPending) {
         dropped_ += static_cast<int64_t>(rows.size());
         return;
@@ -48,13 +52,6 @@ void SpikeLog::push(const std::vector<SpikeRow>& rows) {
 void SpikeLog::label_segment(int segment, const std::string& text) {
     std::lock_guard<std::mutex> lk(mtx_);
     labels_[segment] = text;
-}
-
-void SpikeLog::note_exposure(int segment, int64_t samples, int block_len) {
-    if (!active_) return;
-    std::lock_guard<std::mutex> lk(mtx_);
-    const auto it = exposure_.try_emplace(segment, samples - block_len, samples).first;
-    it->second.second = samples;
 }
 
 void SpikeLog::tally(const SpikeRow& r) {
@@ -77,8 +74,8 @@ void SpikeLog::tally(const SpikeRow& r) {
 
 bool SpikeLog::write_summary(std::FILE* file) const {
     if (!file) return false;
-    bool ok = std::fputs("\xEF\xBB\xBF" "段号,算法,通道,单元,峰数,首峰s,末峰s,平均发放率Hz,平均波谷uV,噪声sigma_uV,信噪比,阈值uV,"
-                         "间隔小于2ms,间隔总数,短间隔比,评定\n", file) >= 0;
+    bool ok = std::fputs("\xEF\xBB\xBF" "段号,算法,通道,单元,峰数,首峰s,末峰s,平均发放率Hz,平均波谷uV,平均噪声sigma_uV,信噪比,平均阈值uV,"
+                         "间隔小于2ms,间隔总数,短间隔比,评定(按导出期间平均)\n", file) >= 0;
     for (const auto& kv : tally_) {
         const auto& [segment, channel, unit] = kv.first;
         const Tally& t = kv.second;

@@ -52,6 +52,20 @@ void DriftPlot::paintEvent(QPaintEvent*) {
                    k == 4 ? QStringLiteral("现在") : QStringLiteral("−%1 s").arg(span / fs_ * (4 - k) / 4, 0, 'f', 0));
     }
     p.setRenderHint(QPainter::Antialiasing);
+    std::map<int, int> seen;
+    for (const auto& m : marks_) ++seen[std::max(0, m.uid)];
+    double lx = a.right();
+    for (auto it = seen.rbegin(); it != seen.rend(); ++it) {  // 图例：形状、颜色、编号
+        const QString t = it->first > 0 ? QStringLiteral("U%1").arg(it->first) : QStringLiteral("未归类");
+        p.setFont(theme::font(11));
+        lx -= p.fontMetrics().horizontalAdvance(t) + 6;
+        p.setPen(QColor("#b4c8d9"));
+        p.drawText(QPointF(lx, a.bottom() - 6), t);
+        lx -= 9;
+        draw_unit_marker(p, it->first, QPointF(lx, a.bottom() - 10), 3.6, theme::unit_color(it->first));
+        lx -= 10;
+    }
+    p.setFont(theme::num_font(10, false));
     if (threshold_ < 0) {
         p.setPen(QPen(QColor(theme::ACCENT_AMBER), 1, Qt::DashLine));
         p.drawLine(QPointF(a.left(), yof(threshold_)), QPointF(a.right(), yof(threshold_)));
@@ -91,8 +105,8 @@ UnitPanel::UnitPanel(std::shared_ptr<StateStore> state, QWidget* parent) : QWidg
     root->setContentsMargins(10, 8, 10, 8);
     root->setSpacing(8);
     matrix_card_ = new Card(QStringLiteral("自相关与互相关"), this);
-    matrix_card_->setToolTip(QStringLiteral("对角线是单元自己的自相关：中间 ±2 毫秒应该是空的，有柱子说明可能混了别的细胞。\n"
-                                            "其余格是两个单元的互相关：如果中间也明显空一块，可能本来是同一个细胞被拆成了两组"));
+    matrix_card_->setToolTip(QStringLiteral("对角线是单元自己的自相关：中间 ±2 毫秒应该是空的，有柱子说明可能混了别的来源。\n"
+                                            "其余格是两个单元的互相关：如果中间也明显空一块，可能本来是同一个来源被拆成了两组"));
     window_combo_ = new QComboBox(matrix_card_);
     for (int w : {25, 50, 100, 250}) window_combo_->addItem(QStringLiteral("±%1 ms").arg(w), w);
     window_combo_->setCurrentIndex(1);
@@ -108,7 +122,11 @@ UnitPanel::UnitPanel(std::shared_ptr<StateStore> state, QWidget* parent) : QWidg
     auto* right = new QVBoxLayout();
     right->setSpacing(8);
     isi_card_ = new Card(QStringLiteral("相邻放电的间隔"), this);
-    isi_card_->set_note(QStringLiteral("0–100 毫秒，虚线为 2 毫秒"));
+    isi_card_->set_note(QStringLiteral("斜纹是 2 毫秒以内"));
+    isi_combo_ = new QComboBox(isi_card_);
+    for (int w : {50, 100, 200}) isi_combo_->addItem(QStringLiteral("0–%1 ms").arg(w), w);
+    connect(isi_combo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] { timer_.invalidate(); });
+    isi_card_->header()->addWidget(isi_combo_);
     auto* isi_row = new QGridLayout();
     isi_row->setSpacing(6);
     for (int i = 0; i < kMaxUnits; ++i) {
@@ -139,8 +157,9 @@ void UnitPanel::rebuild_grid() {
     delete guide_;
     guide_ = nullptr;
     if (n < 2) return;
-    guide_ = new QLabel(QStringLiteral("<p style='line-height:150%'><b>怎么看</b><br>对角线（彩色）：单元自己两次放电相隔多久。正中间应该空出一段；有柱子，可能混进了别的细胞。"
-                                       "<br><br>灰色：两个单元之间。中间也空一段，可能是同一个细胞被拆成两组；中间有尖峰，说明两者常一起放电。</p>"), grid_host_);
+    guide_ = new QLabel(QStringLiteral("<p style='line-height:150%'><b>怎么看</b><br>对角线（彩色）：单元自己两次放电相隔多久。正中间应该空出一段；有柱子，可能混进了别的来源。"
+                                       "<br><br>灰色：两个单元之间。中间也空一段，可能是同一个来源被拆成两组；中间有尖峰，说明两者常一起放电。"
+                                       "<br><br>这里只看这一道，相邻触点可能记到同一个细胞；写论文的结论要离线核对。</p>"), grid_host_);
     guide_->setWordWrap(true);
     guide_->setMargin(14);
     guide_->setAlignment(Qt::AlignLeft | Qt::AlignTop);
@@ -154,7 +173,7 @@ void UnitPanel::refresh() {
     const auto marks = state_->channel_history(channel_);
     const double fs = state_->sample_rate();
     std::map<int, std::vector<int64_t>> t;
-    for (const auto& m : marks) if (m.uid > 0) t[m.uid].push_back(m.t);
+    for (const auto& m : marks) if (m.uid > 0) t[m.uid].push_back(apart(m, fs));  // 跨断点的两次不算相邻
     for (auto& kv : t) std::sort(kv.second.begin(), kv.second.end());
     // 按放电数取前几个，再按编号排
     std::vector<int> ids;
@@ -193,19 +212,22 @@ void UnitPanel::refresh() {
             d.x_label = r == c ? QStringLiteral("相隔 ms") : QStringLiteral("U%2 相对 U%1 的时间 ms").arg(units_[r]).arg(units_[c]);
             cells_[k]->set_data(d);
         }
+    const auto summaries = state_->unit_summaries(channel_);
+    const double isi_max = isi_combo_->currentData().toDouble(), isi_bin = isi_max / 50;
     for (int i = 0; i < kMaxUnits; ++i) {
         const bool on = i < static_cast<int>(units_.size());
         isi_[i]->setVisible(on || i == 0);
         HistPlot::Data d;
         if (on) {
             const auto& q = t[units_[i]];
-            const auto h = isi_histogram(q, fs, 2.0, 100.0);
+            const auto h = isi_histogram(q, fs, isi_bin, isi_max);
             d.y.assign(h.begin(), h.end());
-            d.x1 = 100;
-            d.mark_x = 2;
+            d.x1 = isi_max;
+            d.shade_x1 = 2;
             d.color = theme::unit_color(units_[i]);
-            const int brief = isi_histogram(q, fs, 2.0, 2.0)[0];
-            d.title = QStringLiteral("U%1 · 短于 2 ms %2 / %3").arg(units_[i]).arg(brief).arg(q.size() - 1);
+            const auto u = std::find_if(summaries.begin(), summaries.end(), [&](const UnitSummary& x) { return x.uid == units_[i]; });
+            if (u != summaries.end())
+                d.title = QStringLiteral("U%1 · <2 ms %2/%3，随机约 %4").arg(u->uid).arg(u->isi_short).arg(u->isi_pairs).arg(u->isi_expected, 0, 'f', 1);
             d.x_label = QStringLiteral("间隔 ms");
         }
         isi_[i]->set_data(d);

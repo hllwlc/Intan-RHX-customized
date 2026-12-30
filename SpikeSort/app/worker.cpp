@@ -63,10 +63,11 @@ std::unique_ptr<sorter::OnlineSorter> Worker::make_sorter() const {
 }
 
 std::string Worker::method_text() const {
+    const std::string cap = "（最多 " + std::to_string(max_units_) + " 组）";
     switch (method_) {
-    case sorter::ClusterMethod::Kmeans: return "PCA + K-means（最多 " + std::to_string(max_units_) + " 组）";
-    case sorter::ClusterMethod::Bayes: return "PCA + Bayesian EM";
-    default: return "PCA + GMM";
+    case sorter::ClusterMethod::Kmeans: return "PCA + K-means" + cap;
+    case sorter::ClusterMethod::Bayes: return "PCA + Bayesian EM" + cap;
+    default: return "PCA + GMM" + cap;
     }
 }
 
@@ -152,6 +153,18 @@ void Worker::reset_data() {
     if (source_) source_->reset_dropped();
 }
 
+void Worker::change_layout(int layout, std::vector<std::string> names, double sample_rate) {
+    std::lock_guard<std::mutex> block(block_mtx_);
+    layout_ = layout;
+    state_->set_channels(std::move(names), sample_rate);
+    if (sample_rate > 0 && sample_rate != sample_rate_) {
+        std::lock_guard<std::mutex> lk(sorter_mtx_);
+        sample_rate_ = sample_rate;
+        sorter_ = make_sorter();
+    }
+    reset_data();  // 放在后面：重置后的段号要重新登记所用算法
+}
+
 void Worker::refresh_noise(const sorter::WaveformBlock& blk, size_t rows) {
     const size_t C = static_cast<size_t>(blk.num_channels);
     for (size_t k = 0; k < std::min(rows, C); ++k) {
@@ -179,7 +192,8 @@ void Worker::loop() {
         if (blocks.empty()) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); continue; }
         for (const auto& blk : blocks) {
             if (stop_) break;
-            if (blk.num_channels == 0) continue;
+            std::lock_guard<std::mutex> busy(block_mtx_);
+            if (blk.num_channels == 0 || blk.layout < layout_) continue;
             const size_t C = static_cast<size_t>(blk.num_channels);
             if (reset_requested_.exchange(false) || blk.channel_indices != layout) {
                 layout = blk.channel_indices;
@@ -213,6 +227,9 @@ void Worker::loop() {
 
             std::vector<sorter::SpikeSnippet> snips;
             rows.clear();
+            const int log_session = log_.session();
+            int segment = 0;
+            int64_t exposure = 0;
             {
                 std::lock_guard<std::mutex> lk(sorter_mtx_);
                 if (reset_requested_) continue;  // 清除刚发生，本块按新会话重来
@@ -222,17 +239,17 @@ void Worker::loop() {
                     std::chrono::steady_clock::now() - t0).count();
                 latency_ms_ = 0.9f * latency_ms_.load() + 0.1f * ms;
                 state_->record_snippets(snips, blk.block_len);
-                if (log_.active()) {
-                    const int seg = state_->segment(), run = state_->run_index(), span = state_->span_index();
-                    const int64_t exposure = state_->sorted_samples();
-                    log_.note_exposure(seg, exposure, blk.block_len);
+                if (log_session) {
+                    const int run = state_->run_index(), span = state_->span_index();
+                    segment = state_->segment();
+                    exposure = state_->sorted_samples();
                     for (const auto& s : snips) {
                         SpikeRow r;
                         r.timestamp = s.timestamp;
                         r.channel = s.channel_index;
                         r.unit = s.unit_id;
                         r.peak_uv = *std::min_element(s.waveform_uv.begin(), s.waveform_uv.end());
-                        r.segment = seg;
+                        r.segment = segment;
                         r.run = run;
                         r.span = span;
                         r.exposure = exposure;
@@ -243,7 +260,7 @@ void Worker::loop() {
                     }
                 }
             }
-            log_.push(rows);
+            log_.push(log_session, rows, segment, exposure, blk.block_len);
 
             std::lock_guard<std::mutex> lk(trig_mtx_);
             {

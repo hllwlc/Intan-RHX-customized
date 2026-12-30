@@ -74,9 +74,15 @@ void SaveToDiskThread::run()
     const int NumSamples = RHXDataBlock::samplesPerDataBlock(state->getControllerTypeEnum());
     double bytesPerMinute = 0.0;    // exceeds the range of int at 1024 channels, 30 kS/s
     const QString writeErrorMessage = tr("<b>Recording stopped: cannot write to disk / 写盘失败，已停止录音</b>"
-                                         "<p>The disk may be full or disconnected. Data recorded before this point has been saved.</p>"
-                                         "<p>录音盘可能满了或者断开了。停止之前的数据已经存下。请换一个盘或腾出空间后再录。</p>");
-    bool writeErrorReported = false;
+                                         "<p>The disk may be full or disconnected. The last few seconds of the file may be incomplete.</p>"
+                                         "<p>录音盘可能满了或者断开了，文件最后几秒可能不完整。请换一个盘或腾出空间后再录。</p>");
+    bool writeErrorReported = false;    // Report once per recording.
+    auto reportWriteFailure = [&](bool stopRun) {
+        if (!SaveFile::takeWriteFailure() || writeErrorReported) return;
+        writeErrorReported = true;
+        emit error(writeErrorMessage);
+        if (stopRun) emit sendSetCommand("RunMode", "Stop");
+    };
     const QString saveFileErrorMessage = "Could not open save file(s). Please check that the provided filename is valid, the provided path location exists, and that the location doesn't require elevated permissions to write to.";
     updateTriggerWaveformPointers();
 
@@ -103,6 +109,7 @@ void SaveToDiskThread::run()
 
         if (keepGoing) {
             running = true;
+            sorterTriggersSeen = state->sorterTriggerCount;
             int triggerBeginCounter = 0;    // used to ignore glitches shortly after trigger is activated
             int triggerEndCounter = 0;      // used to time postTriggerBuffer
             int triggerEndSamples = ceil(state->postTriggerBuffer->getValue() * state->sampleRate->getNumericValue());
@@ -117,10 +124,10 @@ void SaveToDiskThread::run()
                 bool lastRead = (playbackBlocks - blocksWritten) == 1;
                 //bool lastRead = true;
 
-                if (!state->recording) writeErrorReported = false;
                 if (!isRecording && state->recording) {     // Manual start recording.
 //                    cout << "MANUAL START RECORD" << EndOfLine;
                     SaveFile::takeWriteFailure();   // Forget any failure left over from the previous recording.
+                    writeErrorReported = false;
                     if (!saveManager->openAllSaveFiles()) {
                         emit error(saveFileErrorMessage);
                         emit sendSetCommand("RunMode", "Stop");
@@ -154,6 +161,7 @@ void SaveToDiskThread::run()
                             state->triggerSet = false;
                             state->recording = true;
                             SaveFile::takeWriteFailure();
+                            writeErrorReported = false;
                             if (!saveManager->openAllSaveFiles()) {
                                 emit error(saveFileErrorMessage);
                                 emit sendSetCommand("RunMode", "Stop");
@@ -204,12 +212,7 @@ void SaveToDiskThread::run()
                     if (isRecording) {
                         // Save new data to disk.
                         int64_t totalBytesWritten = saveManager->writeToSaveFiles(NumSamples);
-                        if (SaveFile::takeWriteFailure() && !writeErrorReported) {
-                            // Without this check, RHX keeps showing "recording" while every new sample is lost.
-                            writeErrorReported = true;
-                            emit error(writeErrorMessage);
-                            emit sendSetCommand("RunMode", "Stop");
-                        }
+                        reportWriteFailure(true);   // Without this, RHX keeps showing "recording" while every new sample is lost.
                         if (statusBarUpdateTimer.elapsed() >= 250) {  // Update status bar every 250 msec.
                             setStatusBarRecording(bytesPerMinute, saveManager->saveFileDateTimeStamp(), totalBytesWritten);
                             statusBarUpdateTimer.restart();
@@ -240,6 +243,7 @@ void SaveToDiskThread::run()
                                 state->triggerSet = false;
                                 state->recording = false;
                                 saveManager->closeAllSaveFiles();
+                                reportWriteFailure(true);   // Closing writes out the last buffer, which may be what fails.
                                 isRecording = false;
 
                                 if (state->playTriggerSound->getValue()) {
@@ -255,6 +259,7 @@ void SaveToDiskThread::run()
                                 if (totalSamplesInFile >= saveManager->maxSamplesInFile()) {  // Time limit reached.  Start new file.
 //                                    cout << "TIME LIMIT REACHED; STARTING NEW FILE" << endl;
                                     saveManager->closeAllSaveFiles();
+                                    reportWriteFailure(true);
                                     if (!saveManager->openAllSaveFiles()) {
                                         emit error(saveFileErrorMessage);
                                         emit sendSetCommand("RunMode", "Stop");
@@ -300,18 +305,19 @@ void SaveToDiskThread::run()
             if (isRecording) {
 //                cout << "MANUAL STOP RECORD; CLOSING SAVE FILE" << EndOfLine;
                 saveManager->closeAllSaveFiles();
+                reportWriteFailure(false);
                 // isRecording = false;
             }
-            running = false;
-            state->recording = false;
-            state->triggered = false;
-            state->triggerSet = false;
-        } else {
             if (saveManager) {
                 saveManager->closeAllSaveFiles();
                 delete saveManager;
                 saveManager = nullptr;
             }
+            state->recording = false;
+            state->triggered = false;
+            state->triggerSet = false;
+            running = false;    // Last: from here on startRunning() may create the next SaveManager.
+        } else {
             usleep(1000);
         }
     }
@@ -324,7 +330,7 @@ void SaveToDiskThread::run()
 
 void SaveToDiskThread::saveLiveNote(const QString& note)
 {
-    saveManager->writeLiveNote(note, totalRecordedSamples);
+    if (saveManager) saveManager->writeLiveNote(note, totalRecordedSamples);
 }
 
 void SaveToDiskThread::setPosStimAmplitude(int stream, int channel, int amplitude)
@@ -378,7 +384,10 @@ bool SaveToDiskThread::isActive() const
 int SaveToDiskThread::findTrigger(int numSamples, FindTriggerMode mode)
 {
     if (state->sorterTriggerArmed) {    // Trigger supplied by the SpikeSort module
-        return ((mode == FindTriggerBegin) == state->sorterTriggerActive.load()) ? 0 : -1;
+        const int count = state->sorterTriggerCount.load();
+        const bool on = state->sorterTriggerActive.load() || count != sorterTriggersSeen;
+        sorterTriggersSeen = count;
+        return ((mode == FindTriggerBegin) == on) ? 0 : -1;
     }
 
     int triggerTimeIndex = -1;

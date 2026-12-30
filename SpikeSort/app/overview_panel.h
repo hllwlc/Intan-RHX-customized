@@ -84,13 +84,14 @@ public:
 signals:
     void channelSelected(int ch);
     void channelActivated(int ch);
+    void thresholdDragged(float uv);
 
 protected:
     void resizeEvent(QResizeEvent* event) override;
 
 private:
     void rebuild_channels();
-    void refresh_numbers();
+    void refresh_numbers(const Numbers& n);
 
     std::shared_ptr<StateStore> state_;
     ChannelMap map_;
@@ -112,7 +113,8 @@ private:
 
     QString health_text_;
     qint64 dropped_ = 0;
-    QElapsedTimer slow_, mid_;
+    QElapsedTimer mid_;
+    uint64_t shown_version_ = 0;
 };
 
 }  // namespace app

@@ -8,6 +8,7 @@
 #include <QPointF>
 #include <QWidget>
 #include <array>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -24,6 +25,7 @@ public:
     // 触点位置：有构型表用真实坐标，没有就每个端口一块板，并在画面上写明。
     void set_channels(const std::vector<std::string>& names, const ChannelMap& map);
     void set_frame(const LiveFrame& frame);
+    void set_numbers(std::shared_ptr<const Numbers> n) { numbers_ = std::move(n); }
     void set_selected(int ch) { selected_ = ch; update(); }
     void set_orbit(bool on) { orbit_ = on; clock_.restart(); }
     bool orbit() const { return orbit_; }
@@ -52,10 +54,11 @@ private:
     struct Site {
         int ch = 0;
         float x = 0, z = 0;      // 归一化平面坐标
+        float y = 0;             // 离底面的高度；只有给了深度的构型表才不为 0
         QString name;
         float height = 0;        // 当前显示高度（平滑过渡）
         float pulse = 0;         // 放电闪光，0–1
-        int64_t last_t = -1;
+        int64_t last_t = -1, last_unit_t = -1;
         QPointF base, top;       // 上一次绘制的屏幕位置
         float scale = 1;
     };
@@ -67,7 +70,11 @@ private:
     std::vector<Site> sites_;
     struct Board { QString name; QRectF area; };
     std::vector<Board> boards_;  // 没有构型表时，每个端口一块
+    std::vector<std::vector<int>> shanks_;  // 立体构型：每根丝上的触点（sites_ 下标），由浅到深
+    bool deep_ = false;
+    float depth_y_ = 0;          // 立体构型的总高（归一化）
     LiveFrame frame_;
+    std::shared_ptr<const Numbers> numbers_;  // 标签上的数字从这里取，和其他面板一致
     bool real_ = false;
     int missing_ = 0;            // 构型表里没有的通道数
     double um_per_unit_ = 0;     // 归一化 1 单位对应多少 µm
@@ -85,6 +92,9 @@ private:
     int selected_ = -1;
     QElapsedTimer clock_;
     static constexpr float kYaw = -0.32f, kPitch = 0.66f;
+    bool many() const { return sites_.size() > 256; }
+    float home_pitch() const { return deep_ ? 0.34f : many() ? 0.98f : kPitch; }
+    float full_height() const { return deep_ ? 0.0f : many() ? 0.26f : 0.62f; }  // 道数多时柱子压低，前排不挡后排
     static constexpr int kLevels = 16;
     std::array<QPixmap, kLevels> beam_, cap_, flash_;
 };

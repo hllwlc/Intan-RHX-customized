@@ -125,9 +125,10 @@ void ChannelGrid::paintEvent(QPaintEvent*) {
         p.setPen(QColor(theme::GRID));
         p.setBrush(Qt::NoBrush);
         p.drawRect(r);
-        if (t.port_start && i > 0) {  // 换端口的地方加一段亮线
-            p.setPen(QPen(QColor(110, 180, 200, 190), 2));
-            p.drawLine(r.topLeft(), r.bottomLeft());
+        if (t.port_start && i > 0) {  // 换端口：正好换行就整行画一道，不然画在这一格左边和它上方剩下的一行
+            p.setPen(QPen(QColor(110, 200, 220, 220), 2));
+            p.drawLine(r.topLeft(), QPointF(width() - kMargin, r.top()));
+            if (i % cols_) { p.drawLine(r.topLeft(), r.bottomLeft()); p.drawLine(QPointF(kMargin, r.bottom()), r.bottomLeft()); }
         }
         if (t.bad) {  // 坏道：灰斜线
             p.setPen(QColor("#8b9aa8"));
@@ -307,8 +308,10 @@ void MultiChannelPanel::bg_loop() {
 MultiChannelPanel::BgResult MultiChannelPanel::compute_frame() {
     BgResult r;
     const auto st = store();
-    r.stats = st->compute_stats();
-    const auto info = st->briefs();
+    const auto shown = st->numbers();
+    r.stats = shown->stats;
+    auto info = st->briefs();
+    for (size_t i = 0; i < std::min(info.size(), shown->live.ch.size()); ++i) info[i].rate = shown->live.ch[i].rate;
     const int size = page_size_, total = static_cast<int>(info.size());
     const int pages = std::max(1, (total + size - 1) / size);
     const int page = std::clamp(page_.load(), 0, pages - 1);

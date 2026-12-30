@@ -27,11 +27,11 @@ struct GradeLook { QString text; QColor color; };
 GradeLook look(UnitGrade g) {
     switch (g) {
     case UnitGrade::Good: return {QStringLiteral("✓ 合格"), QColor(theme::ACCENT_PRIMARY)};
-    case UnitGrade::Provisional: return {QStringLiteral("… 暂定合格"), QColor("#9fd8ff")};
-    case UnitGrade::Multi: return {QStringLiteral("≈ 可能混多个细胞"), QColor(theme::ACCENT_AMBER)};
+    case UnitGrade::Provisional: return {QStringLiteral("暂定合格"), QColor("#9fd8ff")};
+    case UnitGrade::Multi: return {QStringLiteral("≈ 可能混多个来源"), QColor(theme::ACCENT_AMBER)};
     case UnitGrade::NearThreshold: return {QStringLiteral("▽ 贴近阈值"), QColor(theme::ACCENT_AMBER)};
     case UnitGrade::BadChannel: return {QStringLiteral("× 坏道"), QColor("#9aa9b7")};
-    default: return {QStringLiteral("· 样本不足"), QColor("#9fb4c6")};
+    default: return {QStringLiteral("样本不足"), QColor("#9fb4c6")};
     }
 }
 }  // namespace
@@ -234,6 +234,9 @@ OverviewPanel::OverviewPanel(std::shared_ptr<StateStore> state, QWidget* parent)
     focus_->header()->addWidget(more);
     scope_ = new ScopePlot(focus_);
     focus_->body()->addWidget(scope_, 26);
+    scope_->set_threshold_editable(true);
+    scope_->setToolTip(QStringLiteral("按住橙色阈值线可以上下拖"));
+    connect(scope_, &ScopePlot::thresholdDragged, this, &OverviewPanel::thresholdDragged);
     auto* pair = new QHBoxLayout();
     pair->setSpacing(6);
     overlay_ = new OverlayPlot(focus_);
@@ -270,7 +273,6 @@ void OverviewPanel::resizeEvent(QResizeEvent*) {
 void OverviewPanel::set_state(std::shared_ptr<StateStore> state) {
     state_ = std::move(state);
     raster_->set_state(state_);
-    slow_.invalidate();
     mid_.invalidate();
 }
 
@@ -296,9 +298,9 @@ void OverviewPanel::set_health(double latency_ms, int queued, qint64 dropped) {
     health_text_ = QStringLiteral("每块算 %1 ms · 积压 %2 块").arg(latency_ms, 0, 'f', 2).arg(queued);
 }
 
-void OverviewPanel::refresh_numbers() {
-    const GlobalStats g = state_->compute_stats();
-    const LiveFrame f = state_->live();
+void OverviewPanel::refresh_numbers(const Numbers& n) {
+    const GlobalStats& g = n.stats;
+    const LiveFrame& f = n.live;
     int active = 0;
     float sum = 0;
     for (const auto& c : f.ch) if (!c.bad) { active += c.rate >= kActiveHz; sum += c.rate; }
@@ -313,7 +315,7 @@ void OverviewPanel::refresh_numbers() {
     }
     rate_->set_trend(trend);
     active_->set(QString::number(active), QStringLiteral("/ %1 道").arg(g.valid_channels), QStringLiteral("最近 2 秒有过放电的好道"));
-    units_->set(QString::number(g.units_good), QStringLiteral("个合格"), QStringLiteral("暂定 %1 · 全部 %2").arg(g.units_provisional).arg(g.units_total),
+    units_->set(QString::number(g.units_good), QStringLiteral("个合格"), QStringLiteral("暂定 %1 · 全部 %2 · 不等于神经元数").arg(g.units_provisional).arg(g.units_total),
                 g.units_good > 0 ? KpiTile::Tone::Good : KpiTile::Tone::Normal);
     noise_->set(g.valid_channels ? QString::number(g.global_noise, 'f', 1) : QStringLiteral("—"), QStringLiteral("µV"),
                 QStringLiteral("RMS %1 µV · 单元信噪比 %2").arg(g.global_rms, 0, 'f', 1).arg(g.global_snr > 0 ? QString::number(g.global_snr, 'f', 1) : QStringLiteral("—")));
@@ -354,21 +356,24 @@ void OverviewPanel::refresh() {
     scene_->set_frame(state_->live());
     raster_->refresh();
     scope_->set_data(state_->scope(channel_, 15000));
+    // 写成数字的都等这一份换了再一起改，同一屏不会出现两个不同的发放率。
+    const auto numbers = state_->numbers();
+    if (numbers->version != shown_version_ || !mid_.isValid()) {
+        shown_version_ = numbers->version;
+        scene_->set_numbers(numbers);
+        refresh_numbers(*numbers);
+        const bool bad = state_->channel_bad(channel_);
+        table_->set_units(state_->unit_summaries(channel_), bad);
+        focus_->set_title(QStringLiteral("当前通道 %1").arg(QString::fromStdString(state_->channel_name(channel_))));
+        const LiveChannel now = channel_ < static_cast<int>(numbers->live.ch.size()) ? numbers->live.ch[channel_] : LiveChannel{};
+        focus_->set_note(bad ? QStringLiteral("坏道，不参与统计")
+                             : now.measured ? QStringLiteral("%1 Hz · 噪声 %2 µV").arg(now.rate, 0, 'f', 1).arg(now.sigma, 0, 'f', 1) : QStringLiteral("还没有数据"));
+    }
     if (!mid_.isValid() || mid_.elapsed() >= 160) {
         mid_.restart();
         overlay_->set_threshold(state_->channel_threshold(channel_, -50.0f));
         overlay_->set_waves(state_->channel_all_unit_waveforms(channel_, 20), state_->raw_time(), state_->sample_rate());
         feature_->set_waves(state_->channel_detail(channel_, 400));
-        const bool bad = state_->channel_bad(channel_);
-        table_->set_units(state_->unit_summaries(channel_), bad);
-        focus_->set_title(QStringLiteral("当前通道 %1").arg(QString::fromStdString(state_->channel_name(channel_))));
-        const ChannelNoise n = state_->channel_noise(channel_);
-        focus_->set_note(bad ? QStringLiteral("坏道，不参与统计")
-                             : QStringLiteral("%1 Hz · 噪声 %2 µV").arg(state_->channel_rate(channel_), 0, 'f', 1).arg(n.sigma, 0, 'f', 1));
-    }
-    if (!slow_.isValid() || slow_.elapsed() >= 400) {  // 数字每秒跳两三次，跟得上又读得清
-        slow_.restart();
-        refresh_numbers();
     }
 }
 

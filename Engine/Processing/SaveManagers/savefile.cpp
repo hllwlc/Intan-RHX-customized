@@ -35,6 +35,11 @@ std::atomic<bool> SaveFile::writeFailed{false};
 
 SaveFile::SaveFile(const QString& fileName_, int bufferSize_) :
     bufferSize(bufferSize_),
+    bufferSizeMinus4(bufferSize_ - 4),  // Precompute to save time.
+    bufferSizeMinus2(bufferSize_ - 2),
+    bufferIndex(0),
+    numBytesWritten(0),
+    buffer(nullptr),
     fileName(fileName_),
     file(nullptr),
     dataStream(nullptr)
@@ -50,9 +55,6 @@ SaveFile::SaveFile(const QString& fileName_, int bufferSize_) :
     createDataStream(file);
 
     buffer = new char [bufferSize];
-    bufferIndex = 0;
-    bufferSizeMinus4 = bufferSize - 4;  // Precompute to save time.
-    bufferSizeMinus2 = bufferSize - 2;  // Precompute to save time.
 
     resetNumBytesWritten();
 }
@@ -425,7 +427,11 @@ void SaveFile::close()
 
 void SaveFile::flush()
 {
-    if (!dataStream) return;
+    if (!dataStream) {      // The file could not be reopened: drop the data, but say so, and never run past the buffer.
+        if (bufferIndex > 0) writeFailed = true;
+        bufferIndex = 0;
+        return;
+    }
     if (dataStream->writeRawData(buffer, bufferIndex) != bufferIndex || dataStream->status() != QDataStream::Ok) {
         writeFailed = true;
     }
@@ -456,6 +462,7 @@ void SaveFile::forceFlush()
         std::cerr << "SaveFile:: Cannot open file " << fileName.toStdString() << " for writing: " <<
                 qPrintable(file->errorString()) << '\n';
         if (file) delete file;
+        writeFailed = true;
         file = nullptr;
         return;
     }
@@ -471,6 +478,7 @@ void SaveFile::openForAppend()
         std::cerr << "SaveFile: Cannot open file " << fileName.toStdString() << " for appended writing: " <<
                 qPrintable(file->errorString()) << '\n';
         if (file) delete file;
+        writeFailed = true;
         file = nullptr;
         return;
     }

@@ -9,6 +9,7 @@
 #include <QStringList>
 
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include "sorter/online_sorter.h"
@@ -88,6 +89,7 @@ private:
     void saveSettings();
     void onThresholdEdited();
     void onSorterEdited();
+    void onThresholdDragged(float uv);
     void updateSettingControls();
     void updateBurstPreview();
 
@@ -103,6 +105,7 @@ private:
     void refreshPage();
     std::shared_ptr<app::StateStore> view() const { return frozen_ ? frozen_ : state_; }
     void setFrozen(bool on);
+    void showStore(const std::shared_ptr<app::StateStore>& v);  // 所有页面一起换数据来源
     void setDemo(bool on);
     void syncLayout();                   // 头台重新扫描后刷新通道
     void readImpedance();
@@ -116,16 +119,22 @@ private:
 
     // 输出
     void notify(const QString& title, const QString& text);  // 不阻塞的提示框
-    void say(const QString& text, bool warn = false, int seconds = 0);        // 顶栏下方的提示条，几秒后自己收起
+    enum class Topic { Other, Frozen, PickFile, Behind };
+    void dropNotice(Topic topic);  // 那件事已经过去了，收起对应的提示
+    void say(const QString& text, bool warn = false, int seconds = 0, Topic topic = Topic::Other);        // 顶栏下方的提示条，几秒后自己收起
     void startLog(const QString& path);
     bool saveUnitTable(const QString& path);
     QString outputFolder() const;
     void saveScreenshot();
     void saveReport();
+    std::vector<std::pair<QString, QString>> currentSettings() const;
     QString sourceName() const;
 
     std::shared_ptr<app::StateStore> state_;
     std::shared_ptr<app::StateStore> frozen_;
+    std::vector<std::pair<QString, QString>> frozen_settings_;  // 冻结那一刻的设置，小结用
+    uint64_t shown_version_ = 0;
+    Topic topic_ = Topic::Other;
     SorterDataThread* thread_;
     SystemState* rhx_;
     int layout_version_ = -1;

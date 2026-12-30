@@ -180,6 +180,19 @@ void LiveRaster::paintEvent(QPaintEvent*) {
         p.drawText(QRectF(a.right() - 220, 3, 214, 14), Qt::AlignRight | Qt::AlignVCenter,
                    QStringLiteral("▼ DIN-%1 %2沿").arg(trig_line_ + 1).arg(trig_rising_ ? QStringLiteral("上升") : QStringLiteral("下降")));
     }
+    for (int64_t t : records_) {
+        const double x = xof(static_cast<double>(t));
+        if (x < a.left() || x > a.right() + 1) continue;
+        p.setPen(QPen(QColor(theme::ACCENT_RECORD), 1.8));
+        p.drawLine(QPointF(x, pop.top() - 2), QPointF(x, a.bottom()));
+        const QRectF tag(std::min(x + 2, a.right() - 74), a.top() + 2, 72, 16);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(theme::ACCENT_RECORD));
+        p.drawRoundedRect(tag, 3, 3);
+        p.setPen(QColor("#ffffff"));
+        p.setFont(theme::font(11));
+        p.drawText(tag, Qt::AlignCenter, QStringLiteral("● 触发开录"));
+    }
     // 选中的那一行
     const int n = static_cast<int>(names_.size());
     if (selected_ >= 0 && selected_ < n) {

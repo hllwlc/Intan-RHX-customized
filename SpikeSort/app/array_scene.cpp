@@ -7,6 +7,8 @@
 #include <QWheelEvent>
 #include <algorithm>
 #include <cmath>
+#include <map>
+#include <utility>
 
 #include "hud.h"
 #include "theme.h"
@@ -14,7 +16,6 @@
 namespace app {
 
 namespace {
-constexpr float kMaxHeight = 0.62f;     // 满高（归一化单位）
 constexpr float kFlatPitch = 1.22f;     // 仰角超过这里柱子逐渐放平，俯视时只看圆点颜色
 constexpr float kPulseTau = 0.16f;      // 闪光衰减时间常数（秒）
 }
@@ -49,16 +50,23 @@ void ArrayScene::prepare_sprites() {
     }
 }
 
-void ArrayScene::reset_view() { yaw_ = kYaw; pitch_ = kPitch; zoom_ = 1.0f; update_fit(-1); update(); }
+void ArrayScene::reset_view() { yaw_ = kYaw; pitch_ = home_pitch(); zoom_ = 1.0f; update_fit(-1); update(); }
 
 void ArrayScene::set_channels(const std::vector<std::string>& names, const ChannelMap& map) {
+    const auto shape = std::make_pair(deep_, many());
     sites_.clear();
     boards_.clear();
+    shanks_.clear();
+    deep_ = map.deep();
+    depth_y_ = 0;
     missing_ = 0;
     real_ = false;
     if (!map.empty())
         for (const auto& n : names) real_ = real_ || map.find(n) != nullptr;
+    deep_ = deep_ && real_;
     std::vector<std::pair<double, double>> xy;
+    std::vector<double> depth;
+    std::map<std::string, std::vector<int>> wires;
     if (real_) {
         for (size_t i = 0; i < names.size(); ++i) {
             const ChannelPos* q = map.find(names[i]);
@@ -66,6 +74,8 @@ void ArrayScene::set_channels(const std::vector<std::string>& names, const Chann
             Site s;
             s.ch = static_cast<int>(i);
             s.name = QString::fromStdString(names[i]);
+            wires[q->shank.empty() ? std::to_string(q->x) + "," + std::to_string(q->y) : q->shank].push_back(static_cast<int>(sites_.size()));
+            depth.push_back(q->z);
             sites_.push_back(s);
             xy.emplace_back(q->x, -q->y);  // 场景里 z 往远处是正，取负后俯视和「电极图」页朝向一致
         }
@@ -86,7 +96,17 @@ void ArrayScene::set_channels(const std::vector<std::string>& names, const Chann
         x0 = std::min(x0, q.first); x1 = std::max(x1, q.first);
         y0 = std::min(y0, q.second); y1 = std::max(y1, q.second);
     }
-    const double unit = std::max({(x1 - x0) / 2, (y1 - y0) / 2, 1e-9});
+    double d0 = 0, d1 = 0;
+    if (deep_) { d0 = *std::min_element(depth.begin(), depth.end()); d1 = *std::max_element(depth.begin(), depth.end()); }
+    const double unit = std::max({(x1 - x0) / 2, (y1 - y0) / 2, (d1 - d0) / 1.5, 1e-9});
+    if (deep_) {
+        depth_y_ = static_cast<float>((d1 - d0) / unit);
+        for (auto& w : wires) {
+            std::sort(w.second.begin(), w.second.end(), [&](int a, int b) { return depth[a] < depth[b]; });
+            shanks_.push_back(w.second);
+        }
+        for (size_t i = 0; i < sites_.size(); ++i) sites_[i].y = static_cast<float>((d1 - depth[i]) / unit);
+    }
     um_per_unit_ = real_ ? unit : 0;
     half_x_ = static_cast<float>((x1 - x0) / 2 / unit);
     half_z_ = static_cast<float>((y1 - y0) / 2 / unit);
@@ -95,7 +115,8 @@ void ArrayScene::set_channels(const std::vector<std::string>& names, const Chann
         sites_[i].x = static_cast<float>((xy[i].first - (x0 + x1) / 2) / unit);
         sites_[i].z = static_cast<float>((xy[i].second - (y0 + y1) / 2) / unit);
         for (size_t j = i + 1; j < std::min(sites_.size(), i + 40); ++j) {
-            const double d = std::hypot(xy[i].first - xy[j].first, xy[i].second - xy[j].second);
+            const double flat = std::hypot(xy[i].first - xy[j].first, xy[i].second - xy[j].second);
+            const double d = deep_ ? std::hypot(flat, depth[i] - depth[j]) : flat;
             if (d > 0) nearest = std::min(nearest, d);
         }
     }
@@ -103,6 +124,7 @@ void ArrayScene::set_channels(const std::vector<std::string>& names, const Chann
     for (auto& q : boards_)
         q.area = QRectF((q.area.left() - (x0 + x1) / 2) / unit, (q.area.top() - (y0 + y1) / 2) / unit, q.area.width() / unit, q.area.height() / unit);
     hover_ = -1;
+    if (shape != std::make_pair(deep_, many())) { yaw_ = kYaw; pitch_ = home_pitch(); zoom_ = 1.0f; }  // 换了形态就回到合适的初始视角
     update_fit(-1);
     update();
 }
@@ -127,9 +149,12 @@ void ArrayScene::set_frame(const LiveFrame& frame) {
         s.pulse *= std::exp(-dt / kPulseTau);
         if (s.ch >= static_cast<int>(frame_.ch.size())) continue;
         const auto& c = frame_.ch[s.ch];
-        if (c.last_t >= 0 && c.last_t != s.last_t) s.pulse = 1.0f;
+        // 归到单元里的放电闪得亮；没归类的过阈只微微一闪，偶发干扰不抢眼
+        if (c.last_unit_t >= 0 && c.last_unit_t != s.last_unit_t) s.pulse = 1.0f;
+        else if (c.last_t >= 0 && c.last_t != s.last_t) s.pulse = std::max(s.pulse, 0.32f);
         s.last_t = c.last_t;
-        const float h = c.bad ? 0.0f : std::sqrt(std::min(1.0f, c.rate / full_hz_));
+        s.last_unit_t = c.last_unit_t;
+        const float h = c.bad ? 0.0f : std::min(1.0f, c.rate / full_hz_);  // 线性：柱高一半就是发放率一半，和色条刻度一致
         s.height += (h - s.height) * std::min(1.0f, dt * 7.0f);
     }
     update();
@@ -154,7 +179,7 @@ void ArrayScene::update_fit(float dt) {
     center_ = QPointF(0, 0);
     QRectF box;
     bool first = true;
-    for (int sx : {-1, 1}) for (int sz : {-1, 1}) for (float y : {0.0f, kMaxHeight}) {
+    for (int sx : {-1, 1}) for (int sz : {-1, 1}) for (float y : {0.0f, std::max(full_height(), depth_y_)}) {
         const QPointF q = project(sx * gx, y, sz * gz).at;
         if (first) box = QRectF(q, QSizeF(0, 0));
         first = false;
@@ -173,7 +198,7 @@ void ArrayScene::update_fit(float dt) {
 void ArrayScene::resizeEvent(QResizeEvent*) { update_fit(-1); }
 
 QPointF ArrayScene::site_position(int ch) const {
-    for (const auto& s : sites_) if (s.ch == ch) return project(s.x, 0, s.z).at;
+    for (const auto& s : sites_) if (s.ch == ch) return project(s.x, s.y, s.z).at;
     return {-1, -1};
 }
 
@@ -222,25 +247,38 @@ void ArrayScene::paintEvent(QPaintEvent*) {
         p.setPen(QPen(QColor(90, 170, 190, std::abs(i) == nz ? 110 : 34), 1));
         p.drawLine(project(-gx, 0, z).at, project(gx, 0, z).at);
     }
-    for (const auto& q : boards_) {  // 端口板：半透明底 + 边框 + 字母
+    for (const auto& q : boards_) {  // 端口板：半透明底 + 边框，字母最后再写
         const float x0 = static_cast<float>(q.area.left()), x1 = static_cast<float>(q.area.right()), z0 = static_cast<float>(q.area.top()), z1 = static_cast<float>(q.area.bottom());
         const QPolygonF plate{project(x0, 0, z0).at, project(x1, 0, z0).at, project(x1, 0, z1).at, project(x0, 0, z1).at};
         p.setPen(QPen(QColor(110, 190, 205, 130), 1));
         p.setBrush(QColor(40, 110, 135, 34));
         p.drawPolygon(plate);
-        const auto at = project(x0, 0, z0);
-        p.setFont(theme::num_font(std::clamp(static_cast<int>(0.07f * at.scale), 13, 24)));
-        p.setPen(QColor("#a9d6e2"));
-        p.drawText(QRectF(at.at.x() - 34, at.at.y() - 4, 30, 24), Qt::AlignRight | Qt::AlignVCenter, q.name);
+    }
+    if (deep_) {  // 立体构型：上面一层是最浅的平面，每根丝从那里往下穿过自己的触点
+        const float up = depth_y_ + 0.08f;
+        const QPolygonF surface{project(-gx, up, -gz).at, project(gx, up, -gz).at, project(gx, up, gz).at, project(-gx, up, gz).at};
+        p.setPen(QPen(QColor(110, 190, 205, 90), 1));
+        p.setBrush(QColor(60, 150, 175, 20));
+        p.drawPolygon(surface);
+        for (const auto& w : shanks_) {
+            if (w.empty()) continue;
+            QPolygonF line{project(sites_[w[0]].x, up, sites_[w[0]].z).at};
+            for (int i : w) line << project(sites_[i].x, sites_[i].y, sites_[i].z).at;
+            p.setBrush(Qt::NoBrush);
+            p.setPen(QPen(QColor(120, 190, 210, 60), 4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            p.drawPolyline(line);
+            p.setPen(QPen(QColor(190, 228, 238, 130), 1.2));
+            p.drawPolyline(line);
+        }
     }
 
     // 由远到近画，近的盖住远的。
     std::vector<int> order(sites_.size());
     std::vector<float> depth(sites_.size());
-    const float lift = kMaxHeight * std::clamp(1.0f - (pitch_ - kFlatPitch) / 0.22f, 0.0f, 1.0f);
+    const float lift = full_height() * std::clamp(1.0f - (pitch_ - kFlatPitch) / 0.22f, 0.0f, 1.0f);
     for (size_t i = 0; i < sites_.size(); ++i) {
-        const auto a = project(sites_[i].x, 0, sites_[i].z);
-        const auto b = project(sites_[i].x, lift * sites_[i].height, sites_[i].z);
+        const auto a = project(sites_[i].x, sites_[i].y, sites_[i].z);
+        const auto b = project(sites_[i].x, sites_[i].y + lift * sites_[i].height, sites_[i].z);
         sites_[i].base = a.at;
         sites_[i].top = b.at;
         sites_[i].scale = a.scale;
@@ -248,8 +286,8 @@ void ArrayScene::paintEvent(QPaintEvent*) {
         depth[i] = a.depth;
     }
     std::sort(order.begin(), order.end(), [&](int a, int b) { return depth[a] > depth[b]; });
-    const double squash = std::clamp(static_cast<double>(std::sin(pitch_)), 0.25, 1.0);
-    const bool many = sites_.size() > 256;
+    const double squash = deep_ ? 1.0 : std::clamp(static_cast<double>(std::sin(pitch_)), 0.25, 1.0);
+    const bool crowd = many();
     for (int i : order) {
         const Site& s = sites_[i];
         const bool known = s.ch < static_cast<int>(frame_.ch.size());
@@ -266,10 +304,10 @@ void ArrayScene::paintEvent(QPaintEvent*) {
         const QColor c = theme::heat_color(0.18f + 0.82f * level / (kLevels - 1));
         QColor pad = c;
         pad.setAlpha(known && frame_.ch[s.ch].measured ? 120 : 45);
-        p.setPen(many ? Qt::NoPen : QPen(c, 1));
+        p.setPen(crowd ? Qt::NoPen : QPen(c, 1));
         p.setBrush(pad);
         p.drawEllipse(s.base, r, r * squash);
-        if (s.pulse > 0.04f && !many) {  // 地面上一圈短促的亮环，只表示「刚放过电」
+        if (s.pulse > 0.04f && !crowd) {  // 地面上一圈短促的亮环，只表示「刚放过电」
             QColor ring = c.lighter(130);
             ring.setAlphaF(0.75f * s.pulse);
             const double k = 1.0 + 1.5 * (1.0 - s.pulse);
@@ -282,20 +320,33 @@ void ArrayScene::paintEvent(QPaintEvent*) {
             const double w = std::clamp(r * 1.05, 2.0, 13.0);
             p.drawPixmap(QRectF(s.top.x() - w / 2, s.top.y(), w, h), beam_[level], QRectF(beam_[level].rect()));
         }
-        const double g = std::clamp(r * 1.9, 3.0, 24.0);
+        const double g = std::clamp(r * (deep_ ? 1.6 + 1.6 * s.height : 1.9), 3.0, crowd ? 8.0 : 24.0);
         p.drawPixmap(QRectF(s.top.x() - g, s.top.y() - g, 2 * g, 2 * g), cap_[level], QRectF(cap_[level].rect()));
         if (s.pulse > 0.05f) {
-            const double f = g * (1.35 + 0.9 * s.pulse);
+            const double f = std::min(g * (1.35 + 0.9 * s.pulse), crowd ? 10.0 : 60.0);
             p.setOpacity(s.pulse);
             p.drawPixmap(QRectF(s.top.x() - f, s.top.y() - f, 2 * f, 2 * f), flash_[level], QRectF(flash_[level].rect()));
             p.setOpacity(1.0);
         }
     }
 
+    for (const auto& q : boards_) {  // 端口字母写在板的前沿外侧，垫一小块底色，不会被柱子埋掉
+        const auto at = project(static_cast<float>(q.area.left()), 0, static_cast<float>(q.area.top()));
+        const int px = std::clamp(static_cast<int>(0.07f * at.scale), 13, 22);
+        p.setFont(theme::num_font(px));
+        const double tw = p.fontMetrics().horizontalAdvance(q.name) + 8;
+        const QRectF box(at.at.x() - tw - 2, at.at.y() - 2, tw, px + 5);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(8, 20, 33, 200));
+        p.drawRoundedRect(box, 3, 3);
+        p.setPen(QColor("#c4e6ef"));
+        p.drawText(box, Qt::AlignCenter, q.name);
+    }
+
     // 标注：选中通道一定标；另标最活跃的几道，和已有标签重叠的就不标。
     std::vector<QRectF> used;
     auto tag = [&](const Site& s, const QColor& c, bool strong) {
-        const auto& f = frame_.ch[s.ch];
+        const auto& f = numbers_ && s.ch < static_cast<int>(numbers_->live.ch.size()) ? numbers_->live.ch[s.ch] : frame_.ch[s.ch];
         const QString a = s.name, b = QStringLiteral("%1 Hz · %2 单元").arg(f.rate, 0, 'f', 1).arg(f.units);
         const QFont big = theme::num_font(strong ? 15 : 12), small = theme::font(11);
         const double w = strong ? std::max(QFontMetricsF(big).horizontalAdvance(a), QFontMetricsF(small).horizontalAdvance(b)) + 18
@@ -346,12 +397,14 @@ void ArrayScene::paintEvent(QPaintEvent*) {
     p.setFont(theme::font(11));
     p.setPen(QColor("#a9bfd2"));
     p.drawText(QRectF(12, height() - 24, width() - 24, 16), Qt::AlignLeft | Qt::AlignVCenter,
-               QStringLiteral("柱高和颜色 = 最近 2 秒发放率　闪光 = 刚放过电　灰色斜线 = 坏道"));
+               width() < 620 ? (deep_ ? QStringLiteral("大小和颜色 = 2 秒发放率") : QStringLiteral("柱高和颜色 = 2 秒发放率"))
+                             : (deep_ ? QStringLiteral("亮点大小和颜色 = 最近 2 秒发放率　闪光 = 刚放过电　灰色斜线 = 坏道")
+                                      : QStringLiteral("柱高和颜色 = 最近 2 秒发放率　闪光 = 刚放过电　灰色斜线 = 坏道")));
     const QRectF bar(width() - 176, height() - 21, 96, 8);
     for (int i = 0; i < 96; ++i) p.fillRect(QRectF(bar.left() + i, bar.top(), 1.2, bar.height()), theme::heat_color(0.18f + 0.82f * i / 95.0f));
     p.drawText(QRectF(bar.left() - 24, bar.top() - 5, 20, 18), Qt::AlignRight | Qt::AlignVCenter, QStringLiteral("0"));
     p.drawText(QRectF(bar.right() + 6, bar.top() - 5, 74, 18), Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("≥ %1 Hz").arg(full_hz_, 0, 'f', 0));
-    QString where = real_ ? QStringLiteral("按构型表的真实坐标") + (missing_ > 0 ? QStringLiteral("，另有 %1 道不在表里、没有画").arg(missing_) : QString())
+    QString where = real_ ? (deep_ ? QStringLiteral("按构型表的立体结构，细线是每根丝，上面一层是最浅处") : QStringLiteral("按构型表的真实坐标")) + (missing_ > 0 ? QStringLiteral("，另有 %1 道不在表里、没有画").arg(missing_) : QString())
                           : QStringLiteral("没有构型表：按端口和编号排列，不代表真实位置");
     p.setPen(real_ ? QColor("#a9bfd2") : QColor(theme::ACCENT_AMBER));
     p.drawText(QRectF(12, 8, width() - 24, 16), Qt::AlignLeft | Qt::AlignVCenter, where);

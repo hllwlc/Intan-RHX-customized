@@ -12,6 +12,7 @@
 #include <QVBoxLayout>
 #include <algorithm>
 #include <cmath>
+#include <map>
 
 #include "hud.h"
 #include "overview_panel.h"
@@ -32,13 +33,6 @@ QString short_label(const std::string& name) {
     return dash > 0 && ok ? s.left(dash) + QString::number(n) : s;
 }
 
-void grid_dims(int n, int& cols, int& rows) {
-    if (n <= 16) cols = 4;
-    else if (n <= 64) cols = 8;
-    else if (n <= 256) cols = 16;
-    else cols = 32;
-    rows = std::max(1, (n + cols - 1) / cols);
-}
 }  // namespace
 
 // ---- HeatmapCanvas ----
@@ -56,9 +50,35 @@ void HeatmapCanvas::refresh() {
         names_ = std::move(names);
         labels_.clear();
         for (const auto& n : names_) labels_.push_back(short_label(n));
+        place_cells();
     }
-    grid_dims(static_cast<int>(rates_.size()), cols_, rows_);
     update();
+}
+
+void HeatmapCanvas::resizeEvent(QResizeEvent*) { place_cells(); }
+
+// 每个端口一块，块上写端口字母；道数多时两块一排，1024 道也看得出哪一片是哪个口。
+void HeatmapCanvas::place_cells() {
+    cells_.assign(names_.size(), QRectF());
+    ports_.clear();
+    std::map<std::string, std::vector<int>> group;
+    for (size_t i = 0; i < names_.size(); ++i) group[names_[i].substr(0, names_[i].find('-'))].push_back(static_cast<int>(i));
+    if (group.empty()) return;
+    size_t largest = 0;
+    for (const auto& g : group) largest = std::max(largest, g.second.size());
+    const int cols = names_.size() <= 64 || largest <= 32 ? 8 : 16, rows = static_cast<int>((largest + cols - 1) / cols);
+    const int across = group.size() >= 4 ? 2 : 1, down = static_cast<int>((group.size() + across - 1) / across);
+    const double head = group.size() > 1 ? 15 : 0, gap = 8;
+    const double bw = (width() - gap * (across - 1)) / across, bh = static_cast<double>(height()) / down;
+    const double w = bw / cols, h = (bh - head - (down > 1 ? 3 : 0)) / rows;
+    int k = 0;
+    for (const auto& g : group) {
+        const double x0 = (k % across) * (bw + gap), y0 = (k / across) * bh;
+        if (head > 0) ports_.push_back({QString::fromStdString(g.first), QRectF(x0, y0, bw, head)});
+        for (size_t i = 0; i < g.second.size(); ++i)
+            cells_[g.second[i]] = QRectF(x0 + (i % cols) * w, y0 + head + static_cast<double>(i / cols) * h, w, h);
+        ++k;
+    }
 }
 
 void HeatmapCanvas::set_active(const std::vector<int>& chans) {
@@ -68,13 +88,8 @@ void HeatmapCanvas::set_active(const std::vector<int>& chans) {
 }
 
 int HeatmapCanvas::channel_at(const QPoint& pos) const {
-    float fw = static_cast<float>(width()) / cols_;
-    float fh = static_cast<float>(height()) / rows_;
-    int col = static_cast<int>(pos.x() / fw);
-    int row = static_cast<int>(pos.y() / fh);
-    if (col < 0 || col >= cols_ || row < 0 || row >= rows_) return -1;
-    int ch = row * cols_ + col;
-    return (ch >= 0 && ch < state_->num_channels()) ? ch : -1;
+    for (size_t i = 0; i < cells_.size(); ++i) if (cells_[i].contains(QPointF(pos))) return static_cast<int>(i);
+    return -1;
 }
 
 void HeatmapCanvas::mouseMoveEvent(QMouseEvent* event) {
@@ -96,45 +111,34 @@ void HeatmapCanvas::paintEvent(QPaintEvent*) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, false);
     p.fillRect(rect(), QColor(theme::BG_PLOT));
-    int n = state_->num_channels();
-    float w = static_cast<float>(width()) / cols_;
-    float h = static_cast<float>(height()) / rows_;
     float max_rate = 10.0f;
     for (size_t i = 0; i < rates_.size(); ++i)
         if (!bad_[i]) max_rate = std::max(max_rate, rates_[i]);  // 坏道不抬高色标上限
-    bool draw_numbers = cols_ <= 16 && w >= 22 && h >= 18;
-    bool draw_badges = cols_ <= 16 && w >= 28 && h >= 22;
-    const QFont num_font = theme::num_font(std::max(9, std::min(15, static_cast<int>(std::min(w, h) * 0.40))));
-    const QFont badge_font = theme::num_font(std::max(8, std::min(12, static_cast<int>(std::min(w, h) * 0.27))), false);
-    for (int ch = 0; ch < n; ++ch) {
-        int col = ch % cols_, row = ch / cols_;
-        QRectF rect(col * w + 1.5f, row * h + 1.5f, std::max(1.0f, w - 3.0f), std::max(1.0f, h - 3.0f));
-        float rate = ch < static_cast<int>(rates_.size()) ? rates_[ch] : 0.0f;
-        float ratio = std::min(1.0f, std::max(0.0f, rate / max_rate));
-        const bool bad = ch < static_cast<int>(bad_.size()) && bad_[ch];
-        QColor fill = bad ? QColor("#39444f") : theme::heat_color(ratio);
-        float brightness = 0.299f * fill.red() + 0.587f * fill.green() + 0.114f * fill.blue();
+    p.setFont(theme::font(11));
+    p.setPen(QColor("#b4c8d9"));
+    for (const auto& q : ports_) p.drawText(q.second, Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("端口 ") + q.first);
+    for (size_t ch = 0; ch < std::min(cells_.size(), rates_.size()); ++ch) {
+        const double w = cells_[ch].width(), h = cells_[ch].height(), pad = w > 14 ? 1.5 : 0.5;
+        const QRectF rect = cells_[ch].adjusted(pad, pad, -pad, -pad);
+        const bool bad = bad_[ch];
+        const QColor fill = bad ? QColor("#39444f") : theme::heat_color(std::clamp(rates_[ch] / max_rate, 0.0f, 1.0f));
         p.fillRect(rect, fill);
-        if (active_.count(ch)) p.setPen(QPen(QColor(theme::ACCENT_PRIMARY), 2.0));
-        else p.setPen(QPen(QColor(theme::BORDER_COLOR), 1.0));
-        p.drawRect(rect);
-        if (bad) p.drawLine(rect.topLeft(), rect.bottomRight());  // 坏道加斜线，不只靠颜色
-        QColor text = brightness > 118 ? QColor("#0b1622") : QColor("#eaf4fd");
-        if (draw_numbers) {
-            p.setFont(num_font);
-            p.setPen(text);
-            const QString num = ch < static_cast<int>(labels_.size()) ? labels_[ch] : QString::number(ch);
-            int tw = p.fontMetrics().horizontalAdvance(num);
-            p.drawText(static_cast<int>(rect.center().x() - tw / 2),
-                       static_cast<int>(rect.center().y() + p.fontMetrics().ascent() / 2 - 1), num);
+        const bool active = active_.count(static_cast<int>(ch)) > 0;
+        if (active || w > 14) {
+            p.setBrush(Qt::NoBrush);
+            p.setPen(active ? QPen(QColor(theme::ACCENT_PRIMARY), w > 14 ? 2.0 : 1.4) : QPen(QColor(theme::BORDER_COLOR), 1.0));
+            p.drawRect(rect);
         }
-        int uc = ch < static_cast<int>(units_.size()) ? units_[ch] : 0;
-        if (uc > 0 && draw_badges) {
-            p.setFont(badge_font);
-            p.setPen(text);
-            QString badge = QStringLiteral("%1组").arg(uc);
-            int bw = p.fontMetrics().horizontalAdvance(badge);
-            p.drawText(static_cast<int>(rect.right() - bw - 3), static_cast<int>(rect.bottom() - 3), badge);
+        if (bad) { p.setPen(QPen(QColor("#9aa9b7"), 1)); p.drawLine(rect.topLeft(), rect.bottomRight()); }  // 坏道加斜线，不只靠颜色
+        p.setPen(theme::ink_on(fill));
+        const bool number = w >= 22 && h >= 18, badge = w >= 25 && h >= 34 && units_[ch] > 0;
+        if (number) {
+            p.setFont(theme::num_font(std::clamp(static_cast<int>(w * 0.42), 10, 14)));
+            p.drawText(rect.adjusted(0, badge ? 2 : 0, 0, badge ? -h * 0.42 : 0), Qt::AlignCenter, labels_[ch]);
+        }
+        if (badge) {
+            p.setFont(theme::font(9));
+            p.drawText(rect.adjusted(-2, h * 0.45, 2, -1), Qt::AlignCenter, QStringLiteral("%1单元").arg(units_[ch]));
         }
     }
 }
@@ -168,7 +172,9 @@ void ChannelRow::mouseDoubleClickEvent(QMouseEvent*) { emit channelActivated(cha
 void ChannelRow::refresh(const StateStore& st) {
     const bool bad = st.channel_bad(channel_);
     card_->set_title(QString::fromStdString(st.channel_name(channel_)));
-    card_->set_note(QStringLiteral("%1 Hz · 噪声 %2 µV%3").arg(st.channel_rate(channel_), 0, 'f', 1).arg(st.channel_noise(channel_).sigma, 0, 'f', 1)
+    const auto shown = st.numbers();
+    const float rate = channel_ < static_cast<int>(shown->live.ch.size()) ? shown->live.ch[channel_].rate : 0.0f;
+    card_->set_note(QStringLiteral("%1 Hz · 噪声 %2 µV%3").arg(rate, 0, 'f', 1).arg(st.channel_noise(channel_).sigma, 0, 'f', 1)
                         .arg(bad ? QStringLiteral(" · 坏道") : QString()));
     scope_->set_data(st.scope(channel_, 15000));
     overlay_->set_threshold(st.channel_threshold(channel_, -50.0f));
@@ -347,8 +353,6 @@ void RowViewPanel::refresh() {
     }
     const bool live = filter_ != Filter::Picked && filter_ != Filter::First;
     if (!rank_timer_.isValid() || (live && rank_timer_.elapsed() > 3000)) apply_filter();
-    int cols, rows;
-    grid_dims(static_cast<int>(names_.size()), cols, rows);
     heat_card_->set_note(QStringLiteral("%1 道 · 颜色为发放率").arg(names_.size()));
     heatmap_->refresh();
 }

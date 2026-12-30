@@ -6,6 +6,8 @@
 #include <QWidget>
 #include <memory>
 #include <set>
+#include <utility>
+#include <QRectF>
 #include <string>
 #include <vector>
 
@@ -39,8 +41,10 @@ protected:
     void paintEvent(QPaintEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
 
 private:
+    void place_cells();
     int channel_at(const QPoint& pos) const;
     std::shared_ptr<StateStore> state_;
     std::set<int> active_;
@@ -49,7 +53,8 @@ private:
     std::vector<char> bad_;
     std::vector<std::string> names_;
     std::vector<QString> labels_;
-    int cols_ = 8, rows_ = 8;
+    std::vector<QRectF> cells_;                      // 每道的格子
+    std::vector<std::pair<QString, QRectF>> ports_;  // 端口字母写在哪
 };
 
 class ChannelRow : public QWidget {

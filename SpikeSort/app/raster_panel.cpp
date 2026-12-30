@@ -223,6 +223,9 @@ RasterPanel::RasterPanel(std::shared_ptr<StateStore> state, QWidget* parent)
     bar->addWidget(time_combo_);
     bar->addWidget(size_combo_);
     bar->addWidget(unit_check_);
+    legend_ = new QLabel(this);
+    legend_->setStyleSheet(QString("color:%1; font-size:11px;").arg(theme::PLOT_MUTED));
+    bar->addWidget(legend_);
     bar->addStretch(1);
     bar->addWidget(page_label_);
     bar->addWidget(prev);
@@ -247,7 +250,11 @@ void RasterPanel::apply() {
     const int pages = canvas_->pages();
     page_label_->setText(pages > 1 ? QStringLiteral("第 %1 / %2 页").arg(page_ + 1).arg(pages) : QString());
     for (auto* b : findChildren<QPushButton*>()) b->setVisible(pages > 1);  // 只有一页时不占地方
-    unit_check_->setEnabled(time_combo_->currentData().toInt() <= 60);
+    const bool rates = time_combo_->currentData().toInt() > 60;
+    unit_check_->setEnabled(!rates);
+    legend_->setText(rates ? QStringLiteral("颜色 = 每半秒的发放率；斜纹或空白 = 没有数据")
+                     : unit_check_->isChecked() ? QStringLiteral("每条短线一次放电；彩色 = 归到这一道的第几个单元，灰 = 未归类；灰底 = 坏道")
+                                                : QStringLiteral("每条短线一次放电；灰底 = 坏道"));
     canvas_->refresh();
 }
 

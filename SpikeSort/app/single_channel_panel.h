@@ -13,6 +13,8 @@
 
 class QHBoxLayout;
 class QLabel;
+class QScrollArea;
+class QToolButton;
 
 namespace app {
 
@@ -25,7 +27,7 @@ class UnitCard : public QWidget {
     Q_OBJECT
 public:
     explicit UnitCard(QWidget* parent = nullptr);
-    void set_data(UnitSummary u, int64_t total, std::vector<LabeledWave> waves, std::vector<int> acg);
+    void set_data(UnitSummary u, int64_t total, std::vector<LabeledWave> waves, std::vector<int> acg, float scale);
     const UnitSummary& unit() const { return u_; }
 
 protected:
@@ -36,6 +38,7 @@ private:
     int64_t total_ = 0;
     std::vector<LabeledWave> waves_;
     std::vector<int> acg_;
+    float scale_ = 100.0f;
 };
 
 class SingleChannelPanel : public QWidget {
@@ -48,6 +51,9 @@ public:
     int channel() const { return channel_; }
     FeaturePlot* feature() const { return feature_; }
 
+signals:
+    void thresholdDragged(float uv);
+
 private:
     void refresh_units();
 
@@ -58,6 +64,8 @@ private:
     OverlayPlot* overlay_;
     FeaturePlot* feature_;
     QWidget* unit_host_;
+    QScrollArea* unit_scroll_;
+    QToolButton* keep_btn_;
     QHBoxLayout* unit_row_;
     std::map<std::string, QLabel*> values_;
     std::map<int, UnitCard*> cards_;

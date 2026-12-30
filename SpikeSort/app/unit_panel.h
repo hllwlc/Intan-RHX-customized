@@ -62,7 +62,7 @@ private:
     std::vector<HistPlot*> cells_;
     std::vector<HistPlot*> isi_;
     DriftPlot* drift_;
-    QComboBox* window_combo_;
+    QComboBox *window_combo_, *isi_combo_;
     QElapsedTimer timer_;
 };
 

@@ -15,25 +15,33 @@ std::vector<int> isi_histogram(const std::vector<int64_t>& t, double fs, double 
 std::vector<int> correlogram(const std::vector<int64_t>& a, const std::vector<int64_t>& b, double fs,
                              double window_ms, double bin_ms, bool same);
 
+// 刺激响应的分格：触发时刻落在两格的交界上，窗口两头取整格。全通道图和单通道图共用这一个函数。
+// 返回第几格，窗口外为 -1。
+int response_bin(int64_t since_trigger, double bin_samples, int pre_bins, int post_bins);
+
 struct PeriStimulus {
     std::vector<int> counts;                  // 每格的峰数，所有触发合计
     std::vector<std::vector<float>> trials;   // 每次触发里各峰相对触发的毫秒数
 };
-// t 已排序。窗口为 [-pre_ms, post_ms)。
+// t 已排序。窗口为触发前 pre_bins 格、触发后 post_bins 格。
 PeriStimulus peri_stimulus(const std::vector<int64_t>& t, const std::vector<int64_t>& triggers, double fs,
-                           double pre_ms, double post_ms, double bin_ms);
+                           int pre_bins, int post_bins, double bin_ms);
 
 // 响应小结。基线取触发前那一段；mask_ms 是刺激后遮挡（伪迹）时长，不参与找峰。
 struct ResponseSummary {
-    bool valid = false;         // 触发不少于 5 次、基线格不少于 5 个才算
+    enum class Issue { None, FewTrials, FewBaseline, AllMasked, TooDense };
+    Issue issue = Issue::None;
+    bool valid = false;         // 触发不少于 5 次、基线格不少于 5 个、触发间隔不小于一格才算
     float baseline_hz = 0.0f;
     float peak_hz = 0.0f;
     float peak_ms = 0.0f;       // 峰值所在格的中点
-    // 若刺激毫无作用、放电完全随机，整个窗里碰巧出现这么高一格的概率上限（泊松尾概率 × 参与比较的格数）。
+    // 若刺激毫无作用、放电完全随机，整个窗里碰巧出现这么高一格的概率上限：
+    // 给定「基线 + 这一格」的总峰数，这一格占到这么多的二项尾概率 × 参与比较的格数。基线估不准也算在内。
     float chance = 1.0f;
 };
-ResponseSummary summarize_response(const uint32_t* counts, int bins, int trials, double pre_ms, double bin_ms,
-                                   double mask_ms);
+// min_spacing_ms：相邻触发的最小间隔。比一格还密时同一个峰会在一格里数好几遍，不给结论。
+ResponseSummary summarize_response(const uint32_t* counts, int bins, int trials, int pre_bins, double bin_ms,
+                                   double mask_ms, double min_spacing_ms = 1e9);
 
 // Welch 平均周期图（汉宁窗、重叠一半、逐段去均值），返回 nfft/2+1 个点，单位 µV²/Hz。
 // nfft 须为 2 的幂；数据不足一段时返回空。

@@ -52,7 +52,7 @@ private:
     int metric_ = 0;
     int selected_ = -1;
     QString unit_;
-    bool real_ = false;
+    bool real_ = false, deep_ = false;
 };
 
 class MapPanel : public QWidget {

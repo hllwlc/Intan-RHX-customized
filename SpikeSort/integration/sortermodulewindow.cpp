@@ -1,5 +1,7 @@
 #include "sortermodulewindow.h"
 
+#include <QThreadPool>
+#include <QApplication>
 #include <QAbstractItemView>
 #include <QButtonGroup>
 #include <QCheckBox>
@@ -39,6 +41,7 @@
 #include "channel.h"
 #include "fifo_block_source.h"
 #include "hud.h"
+#include "live_raster.h"
 #include "map_panel.h"
 #include "multi_channel_panel.h"
 #include "array_scene.h"
@@ -137,7 +140,7 @@ QWidget* SorterModuleWindow::buildTopBar() {
     connect(rec_btn_, &QPushButton::clicked, this, [this] {
         if (rhx_->filename->isValid()) { control("recordControllerSlot"); return; }
         control("selectBaseFilenameSlot");  // 还没选文件名：先弹 RHX 的选择框，选好再点一次
-        say(QStringLiteral("先选好存盘位置和文件名，再点一次「录音」"));
+        say(QStringLiteral("先选好存盘位置和文件名，再点一次「录音」"), false, 0, Topic::PickFile);
     });
     record_btn_ = new QPushButton(QStringLiteral("放电自动录"), bar);
     record_btn_->setToolTip(QStringLiteral("平时只看不录，检测到放电就自动开录，连触发前几秒一起存。条件在「设置」里改"));
@@ -242,10 +245,12 @@ QWidget* SorterModuleWindow::buildSettings() {
     sorter_combo_->setToolTip(QStringLiteral("换算法不会中断采集；会开新的一段重新计数，新旧单元编号不混在一起"));
     connect(sorter_combo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &SorterModuleWindow::onSorterEdited);
     a->addWidget(sorter_combo_);
-    max_clusters_label_ = new QLabel(QStringLiteral("最多分几组"), box);
+    max_clusters_label_ = new QLabel(QStringLiteral("最多分"), box);
     max_clusters_spin_ = new QSpinBox(box);
     max_clusters_spin_->setRange(1, 8);
     max_clusters_spin_->setValue(4);
+    max_clusters_spin_->setSuffix(QStringLiteral(" 组"));
+    max_clusters_spin_->setToolTip(QStringLiteral("每道最多分成几个单元，三种算法都按这个上限"));
     max_clusters_spin_->setKeyboardTracking(false);
     connect(max_clusters_spin_, QOverload<int>::of(&QSpinBox::valueChanged), this, &SorterModuleWindow::onSorterEdited);
     a->addWidget(max_clusters_label_);
@@ -349,6 +354,12 @@ void SorterModuleWindow::setupUi() {
     notice_text_->setTextFormat(Qt::RichText);
     connect(notice_text_, &QLabel::linkActivated, this, [](const QString& link) { QDesktopServices::openUrl(QUrl(link)); });
     nh->addWidget(notice_text_, 1);
+    auto* shut = new QToolButton(notice_);
+    shut->setText(QStringLiteral("×"));
+    shut->setObjectName("Shut");
+    shut->setToolTip(QStringLiteral("收起这条提示"));
+    connect(shut, &QToolButton::clicked, notice_, &QWidget::hide);
+    nh->addWidget(shut);
     notice_->hide();
     notice_timer_ = new QTimer(this);
     notice_timer_->setSingleShot(true);
@@ -367,6 +378,8 @@ void SorterModuleWindow::setupUi() {
     unit_ = new app::UnitPanel(state_, pages_);
     response_ = new app::ResponsePanel(state_, pages_);
     spectrum_ = new app::SpectrumPanel(state_, pages_);
+    connect(overview_, &app::OverviewPanel::thresholdDragged, this, &SorterModuleWindow::onThresholdDragged);
+    connect(single_, &app::SingleChannelPanel::thresholdDragged, this, &SorterModuleWindow::onThresholdDragged);
     for (QWidget* w : std::initializer_list<QWidget*>{overview_, multi_, row_view_, single_, raster_, map_, unit_, response_, spectrum_})
         pages_->addWidget(w);
     column->addWidget(pages_, 1);
@@ -466,6 +479,7 @@ void SorterModuleWindow::closeEvent(QCloseEvent* event) {
         return;
     }
     close_confirmed_ = false;
+    arm_when_stopped_ = false;  // 还没来得及进入等待的自动录一并取消
     for (auto* d : findChildren<QDialog*>()) d->close();  // 窗口关了，没处理完的对话框一并收掉
     listen_btn_->setChecked(false);
     freeze_btn_->setChecked(false);
@@ -534,9 +548,6 @@ void SorterModuleWindow::updateSettingControls() {
     const bool mad = threshold_mode_combo_->currentIndex() == 0;
     multiplier_spin_->setVisible(mad);
     threshold_spin_->setVisible(!mad);
-    const bool kmeans = sorter_combo_->currentData().toString() == "pca_kmeans";
-    max_clusters_label_->setVisible(kmeans);
-    max_clusters_spin_->setVisible(kmeans);
     const QString name = name_edit_->text().trimmed().isEmpty() ? QString::fromUtf8(kDefaultTitle) : name_edit_->text().trimmed();
     // 名字再长也不能把顶栏撑开
     title_label_->ensurePolished();
@@ -554,6 +565,22 @@ void SorterModuleWindow::onThresholdEdited() {
     }
     saveSettings();
     updateStatus();
+}
+
+// 在波形上拖阈值线：固定值就直接用；噪声倍数则按这一道的 σ 折算成倍数，对所有通道生效。
+void SorterModuleWindow::onThresholdDragged(float uv) {
+    if (frozen_) { say(QStringLiteral("画面冻结时不能改阈值，先按空格恢复"), true); return; }
+    const QString name = QString::fromStdString(state_->channel_name(channel_));
+    if (threshold_mode_combo_->currentIndex() != 0) {
+        threshold_spin_->setValue(uv);
+        say(QStringLiteral("阈值改为 %1 µV，所有通道一起生效").arg(threshold_spin_->value(), 0, 'f', 1));
+        return;
+    }
+    const float sigma = state_->channel_noise(channel_).sigma;
+    if (sigma <= 1e-3f) return;
+    multiplier_spin_->setValue(std::fabs(uv) / sigma);
+    say(QStringLiteral("阈值改为 %1 倍噪声（%2 上约 −%3 µV），所有通道按各自的噪声一起生效")
+            .arg(multiplier_spin_->value(), 0, 'f', 1).arg(name).arg(multiplier_spin_->value() * sigma, 0, 'f', 1));
 }
 
 void SorterModuleWindow::onSorterEdited() {
@@ -693,10 +720,7 @@ void SorterModuleWindow::applyMonitor() {
     rhx_->forceUpdate();
 }
 
-void SorterModuleWindow::setFrozen(bool on) {
-    if (on == bool(frozen_)) return;
-    frozen_ = on ? state_->freeze() : nullptr;
-    const auto v = view();
+void SorterModuleWindow::showStore(const std::shared_ptr<app::StateStore>& v) {
     overview_->set_state(v);
     multi_->set_state(v);
     row_view_->set_state(v);
@@ -706,8 +730,16 @@ void SorterModuleWindow::setFrozen(bool on) {
     unit_->set_state(v);
     response_->set_state(v);
     spectrum_->set_state(v);
+}
+
+void SorterModuleWindow::setFrozen(bool on) {
+    if (on == bool(frozen_)) return;
+    if (on) frozen_settings_ = currentSettings();
+    frozen_ = on ? state_->freeze() : nullptr;
+    showStore(view());
     freeze_btn_->setText(on ? QStringLiteral("恢复实时") : QStringLiteral("冻结画面"));
-    if (on) say(QStringLiteral("画面停在 %1。所有页面都是这一刻的数据；后台照常采集、分选和录音，按空格恢复").arg(QDateTime::currentDateTime().toString("HH:mm:ss")));
+    if (on) say(QStringLiteral("画面停在 %1。所有页面都是这一刻的数据；后台照常采集、分选和录音，按空格恢复").arg(QDateTime::currentDateTime().toString("HH:mm:ss")), false, 0, Topic::Frozen);
+    else dropNotice(Topic::Frozen);
     updateRecordState();
     updateStatus();
     refreshPage();
@@ -728,14 +760,18 @@ void SorterModuleWindow::setDemo(bool on) {
 void SorterModuleWindow::syncLayout() {
     if (layout_version_ == thread_->layoutVersion()) return;
     layout_version_ = thread_->layoutVersion();
-    readImpedance();
     const auto names = thread_->channelNames();
-    if (names == state_->channel_names() && thread_->sampleRate() == state_->sample_rate()) return;
+    if (names == state_->channel_names() && thread_->sampleRate() == state_->sample_rate()) {
+        if (worker_) worker_->accept_layout(layout_version_);
+        readImpedance();
+        return;
+    }
     const std::string keep = state_->channel_name(channel_);
     freeze_btn_->setChecked(false);
     if (worker_ && worker_->log().active()) onLogToggled();  // 旧通道名的文件先收尾
-    state_->set_channels(names, thread_->sampleRate());
-    if (worker_) worker_->reset_data();  // 放在后面：重置后的段号要重新登记所用算法
+    if (worker_) worker_->change_layout(layout_version_, names, thread_->sampleRate());
+    else state_->set_channels(names, thread_->sampleRate());
+    readImpedance();  // 按新通道名读
     loadStars();
     const auto it = std::find(names.begin(), names.end(), keep);  // 按名字找回原来那一道
     selectChannel(it == names.end() ? 0 : static_cast<int>(it - names.begin()));
@@ -776,7 +812,12 @@ void SorterModuleWindow::notify(const QString& title, const QString& text) {
     show_without_blocking(box);
 }
 
-void SorterModuleWindow::say(const QString& text, bool warn, int seconds) {
+void SorterModuleWindow::dropNotice(Topic topic) {
+    if (topic_ == topic) notice_->hide();
+}
+
+void SorterModuleWindow::say(const QString& text, bool warn, int seconds, Topic topic) {
+    topic_ = topic;
     notice_->setStyleSheet(QString("QFrame#Notice{background:%1;border:1px solid %2;border-radius:5px;}")
                                .arg(warn ? "#33291a" : "#12313a", warn ? app::theme::ACCENT_AMBER : "#2f7f80"));
     notice_text_->setText((warn ? QStringLiteral("△　") : QStringLiteral("ⓘ　")) + text);
@@ -821,29 +862,35 @@ QString SorterModuleWindow::sourceName() const {
     return QStringLiteral("实时设备");
 }
 
-void SorterModuleWindow::saveReport() {
-    const auto v = view();
-    app::ReportInput in;
-    const QDateTime when = QDateTime::currentDateTime();
-    in.title = QStringLiteral("放电监测小结 %1").arg(when.toString("yyyy-MM-dd HH:mm"));
-    in.source = sourceName();
+std::vector<std::pair<QString, QString>> SorterModuleWindow::currentSettings() const {
     const double notch = rhx_->notchFreq->getNumericValue();
-    in.settings = {
-        {QStringLiteral("采样率"), QStringLiteral("%1 Hz").arg(v->sample_rate(), 0, 'f', 0)},
+    return {
+        {QStringLiteral("采样率"), QStringLiteral("%1 Hz").arg(state_->sample_rate(), 0, 'f', 0)},
         {QStringLiteral("检出阈值"), threshold_mode_combo_->currentIndex() == 0 ? QStringLiteral("−%1 × 各通道噪声 σ").arg(multiplier_spin_->value(), 0, 'f', 1)
                                                                                : QStringLiteral("%1 µV").arg(threshold_spin_->value(), 0, 'f', 1)},
-        {QStringLiteral("分选算法"), sorter_combo_->currentText()},
+        {QStringLiteral("分选算法"), QStringLiteral("%1，每道最多 %2 组").arg(sorter_combo_->currentText()).arg(max_clusters_spin_->value())},
         {QStringLiteral("剔除同步伪迹"), artifact_reject_check_->isChecked() ? QStringLiteral("开") : QStringLiteral("关")},
         {QStringLiteral("高通 / 陷波（RHX 设置）"), QStringLiteral("%1 Hz / %2").arg(rhx_->highSWCutoffFreq->getValue(), 0, 'f', 0)
                                                        .arg(notch > 0 ? QStringLiteral("%1 Hz").arg(notch, 0, 'f', 0) : QStringLiteral("关"))},
         {QStringLiteral("录音文件"), rhx_->filename->isValid() ? rhx_->filename->getBaseFilename() : QStringLiteral("没有选")},
         {QStringLiteral("丢失的数据块"), worker_ ? QString::number(worker_->dropped()) : QStringLiteral("—")},
     };
+}
+
+void SorterModuleWindow::saveReport() {
+    // 统计、图和设置都取自同一刻：已冻结就用冻结那一刻的，没冻结就现场留一份。
+    const auto v = frozen_ ? frozen_ : state_->freeze();
+    app::ReportInput in;
+    const QDateTime when = QDateTime::currentDateTime();
+    in.title = QStringLiteral("放电监测小结 %1").arg(when.toString("yyyy-MM-dd HH:mm"));
+    in.source = sourceName();
+    in.settings = frozen_ ? frozen_settings_ : currentSettings();
     const QString name = QString::fromStdString(v->channel_name(channel_));
     auto picture = [&](QWidget* page, const QString& caption) {
         if (page->size() != pages_->size()) page->resize(pages_->size());
         in.pictures.push_back({caption, page->grab().toImage()});
     };
+    if (!frozen_) showStore(v);
     overview_->refresh();
     picture(overview_, QStringLiteral("总览（当前通道 %1）").arg(name));
     single_->refresh();
@@ -854,14 +901,21 @@ void SorterModuleWindow::saveReport() {
         response_->refresh();
         picture(response_, QStringLiteral("刺激响应"));
     }
+    if (!frozen_) { showStore(state_); refreshPage(); }
     const QString path = outputFolder() + "/spikesort_" + when.toString("yyMMdd_HHmmss") + "_report.html";
-    const QByteArray html = app::build_report(*v, in, when.toString("yyyy-MM-dd HH:mm:ss")).toUtf8();
-    QFile f(path);
-    if (!f.open(QIODevice::WriteOnly) || f.write(html) != html.size() || !f.flush()) {
-        say(QStringLiteral("小结没有存成：%1 不能写").arg(path.toHtmlEscaped()), true);
-        return;
-    }
-    say(QStringLiteral("小结已存到 %1　<a style='color:#65f4da' href='%2'>打开</a>").arg(path.toHtmlEscaped(), QUrl::fromLocalFile(path).toString()));
+    say(QStringLiteral("正在写小结…"));
+    // 压缩图片和写文件要零点几秒，放到后台，不占界面线程。
+    QPointer<SorterModuleWindow> self(this);
+    QThreadPool::globalInstance()->start([self, v, in, path, when] {
+        const QByteArray html = app::build_report(*v, in, when.toString("yyyy-MM-dd HH:mm:ss")).toUtf8();
+        QFile f(path);
+        const bool ok = f.open(QIODevice::WriteOnly) && f.write(html) == html.size() && f.flush();
+        QMetaObject::invokeMethod(qApp, [self, ok, path] {
+            if (!self) return;
+            if (!ok) self->say(QStringLiteral("小结没有存成：%1 不能写").arg(path.toHtmlEscaped()), true);
+            else self->say(QStringLiteral("小结已存到 %1　<a style='color:#65f4da' href='%2'>打开</a>").arg(path.toHtmlEscaped(), QUrl::fromLocalFile(path).toString()));
+        }, Qt::QueuedConnection);
+    });
 }
 
 // ---------------- 事件导出 ----------------
@@ -924,6 +978,7 @@ void SorterModuleWindow::onRecordingTriggered(qint64 rhxTimestamp, const QString
     if (!waiting_) return;
     if (newSegment) {
         ++trigger_count_;
+        overview_->raster()->add_record_mark(rhxTimestamp + state_->clock_offset());
         if (!worker_ || !worker_->log().active()) trigger_rows_.clear();  // 没在导出时只需保留当前这一段
     }
     // RHX 时间戳是 32 位，连续采集约 20 小时后变负；换算到与事件表同一圈。
@@ -954,7 +1009,7 @@ void SorterModuleWindow::onAutoRecord() {
         control("stopControllerSlot");
         return;  // 采集停下后由 finishAutoRecord 收尾
     }
-    if (!worker_) return;
+    if (!worker_ || !isVisible()) return;
     const QString problem = autoRecordProblem();
     if (!problem.isEmpty()) {
         say(problem.toHtmlEscaped(), true);
@@ -973,7 +1028,10 @@ void SorterModuleWindow::onAutoRecord() {
     cfg.min_channels = trig_channels_->value();
     cfg.min_spikes = trig_spikes_->value();
     SystemState* rhx = rhx_;
-    worker_->set_burst_trigger(true, cfg, [rhx](bool on) { rhx->sorterTriggerActive = on; });
+    worker_->set_burst_trigger(true, cfg, [rhx](bool on) {
+        if (on) ++rhx->sorterTriggerCount;  // 写盘线程忙的时候可能整段错过 Active，靠次数补上
+        rhx->sorterTriggerActive = on;
+    });
     waiting_ = true;
     saw_running_ = false;
     resume_run_ = false;
@@ -1002,7 +1060,7 @@ void SorterModuleWindow::updateRecordState() {
     using State = app::StatusLamp::State;
     const bool running = rhx_->running, recording = running && rhx_->recording;
     if (running && !was_running_) run_clock_.start();
-    if (recording && !was_recording_) { rec_clock_.start(); disk_min_ = -1; disk_warned_ = false; }
+    if (recording && !was_recording_) { rec_clock_.start(); disk_min_ = -1; disk_warned_ = false; dropNotice(Topic::PickFile); }
     was_running_ = running;
     was_recording_ = recording;
     if (waiting_ && running) saw_running_ = true;
@@ -1012,6 +1070,9 @@ void SorterModuleWindow::updateRecordState() {
     }
 
     const int have = worker_ ? worker_->burst_qualified() : 0, need = trig_channels_->value();
+    const double behind = worker_ ? worker_->queued() * 128 / std::max(1.0, state_->sample_rate()) : 0;
+    if (waiting_ && behind > 0.5 * pre_spin_->value() && topic_ != Topic::Behind)
+        say(QStringLiteral("分选落后了 %1 秒，自动录的开头可能存不全。请把触发前时长调长，或减少通道").arg(behind, 0, 'f', 1), true, 30, Topic::Behind);
     const QString run = app::hud::duration(run_clock_.isValid() && running ? run_clock_.elapsed() / 1000.0 : 0);
     const QString rec = app::hud::duration(rec_clock_.isValid() && recording ? rec_clock_.elapsed() / 1000.0 : 0);
     const QString room = disk_min_ < 0 ? QString() : disk_min_ < 120 ? QStringLiteral(" · 盘还够 %1 分钟").arg(disk_min_, 0, 'f', 0)
@@ -1025,7 +1086,8 @@ void SorterModuleWindow::updateRecordState() {
     else if (running) lamp_->set(State::Running, QStringLiteral("采集中，没有录音"), run);
     else lamp_->set(State::Stopped, QStringLiteral("采集已停"), QStringLiteral("点「开始采集」"));
 
-    run_btn_->setText(running ? QStringLiteral("停止采集") : QStringLiteral("开始采集"));
+    run_btn_->setText(recording && !waiting_ ? QStringLiteral("停止录音") : running ? QStringLiteral("停止采集") : QStringLiteral("开始采集"));
+    run_btn_->setToolTip(recording && !waiting_ ? QStringLiteral("录音和采集一起停。只想接着看，停下后再点「开始采集」") : QStringLiteral("和 RHX 主窗口的 Run / Stop 是同一件事"));
     rec_btn_->setEnabled(!running);
     rec_btn_->setToolTip(running ? QStringLiteral("要先停止采集，才能开始录音") : QStringLiteral("和 RHX 主窗口的 Record 是同一件事：开始采集并一直写盘，直到停止"));
     record_btn_->setText(waiting_ ? QStringLiteral("停止自动录") : QStringLiteral("放电自动录"));
@@ -1042,12 +1104,15 @@ void SorterModuleWindow::updateRecordState() {
 
     const QString src = sourceName();
     const QString color = src == QStringLiteral("实时设备") ? app::theme::ACCENT_PRIMARY : app::theme::ACCENT_AMBER;
-    source_label_->setText(QStringLiteral("<span style='color:%1'>● %2</span>　<span style='color:#90a9be'>%3 道 · %4 kHz</span>")
-                               .arg(color, src).arg(state_->num_channels()).arg(state_->sample_rate() / 1000.0, 0, 'g', 3));
+    // 演示和回放用实心底色标出来，离远也看得清不是真设备
+    const QString badge = src == QStringLiteral("实时设备") ? QStringLiteral("<span style='color:%1'>● %2</span>").arg(color, src)
+                                                            : QStringLiteral("<span style='background-color:%1; color:#1a1206; font-weight:600'>&nbsp;%2&nbsp;</span>").arg(color, src);
+    source_label_->setText(QStringLiteral("%1　<span style='color:#90a9be'>%2 道 · %3 kHz</span>")
+                               .arg(badge).arg(state_->num_channels()).arg(state_->sample_rate() / 1000.0, 0, 'g', 3));
 }
 
 void SorterModuleWindow::updateStatus() {
-    const app::GlobalStats g = state_->compute_stats();
+    const app::GlobalStats g = view()->numbers()->stats;
     QString text = QStringLiteral("已算 %1 / %2 道（坏道 %3）· 分出 %4 个单元，合格 %5、暂定 %6 · 第 %7 段 %8 秒")
                                  .arg(g.valid_channels + g.abnormal_channels).arg(g.total_channels).arg(g.abnormal_channels)
                                  .arg(g.units_total).arg(g.units_good).arg(g.units_provisional).arg(g.segment).arg(g.seconds, 0, 'f', 0);
@@ -1079,10 +1144,10 @@ void SorterModuleWindow::onTick() {
     ++fps_frames_;
     const qint64 elapsed = fps_timer_.elapsed();
     if (fps_frames_ % 6 == 0) updateRecordState();
+    if (const auto v = view()->numbers()->version; v != shown_version_) { shown_version_ = v; updateStatus(); }
     if (elapsed >= 1000) {
         fps_ = fps_frames_ * 1000.0 / elapsed;
         fps_label_->setText(QStringLiteral("%1 帧/秒").arg(fps_, 0, 'f', 0));
-        updateStatus();
         fps_frames_ = 0;
         fps_timer_.restart();
     }

@@ -15,6 +15,7 @@
 #include <QVBoxLayout>
 #include <algorithm>
 #include <cmath>
+#include <map>
 
 namespace app {
 
@@ -61,6 +62,24 @@ void MapCanvas::refresh(const ChannelMap& map, int metric, const std::vector<flo
         if (!s.bad && s.known) good.push_back(s.value);
         sites_.push_back(s);
     }
+    deep_ = map.deep();
+    if (deep_) {  // 立体构型在平面上画成「每列一根丝、纵向为深度」，不然同一根丝上的触点会叠成一个点
+        std::map<std::string, std::vector<int>> wires;
+        double lo = 1e18, hi = -1e18;
+        for (size_t i = 0; i < sites_.size(); ++i) {
+            const ChannelPos* q = map.find(names[sites_[i].ch]);
+            wires[q->shank.empty() ? std::to_string(q->x) + "," + std::to_string(q->y) : q->shank].push_back(static_cast<int>(i));
+            sites_[i].y = q->z;
+            lo = std::min(lo, q->z); hi = std::max(hi, q->z);
+        }
+        const double gap = std::max(1.0, (hi - lo) * 1.6 / std::max<size_t>(2, wires.size()));
+        int k = 0;
+        for (const auto& w : wires) {
+            std::map<double, int> same;  // 同一深度上不止一个触点时并排放
+            for (int i : w.second) sites_[i].x = k * gap + 0.28 * gap * same[sites_[i].y]++;
+            ++k;
+        }
+    }
     // 上限取好道的 98% 分位并取整：不会全部顶到最亮，也不会被一两个极端值压暗。
     static const float floor_max[] = {10, 4, 8, 8, 100};
     float top = floor_max[metric];
@@ -71,7 +90,8 @@ void MapCanvas::refresh(const ChannelMap& map, int metric, const std::vector<flo
         top = std::max(top, 1.12f * good[static_cast<size_t>(0.98 * (good.size() - 1))]);
     }
     const float mag = std::pow(10.0f, std::floor(std::log10(top))), q = top / mag;
-    max_ = (q <= 1 ? 1 : q <= 1.5f ? 1.5f : q <= 2 ? 2 : q <= 3 ? 3 : q <= 5 ? 5 : q <= 8 ? 8 : 10) * mag;
+    max_ = 10 * mag;
+    for (float s : {8.f, 6.f, 5.f, 4.f, 3.f, 2.5f, 2.f, 1.5f, 1.f}) if (q <= s + 1e-4f) max_ = s * mag;  // 贴着数据取整，不一下跳到两倍
     update();
 }
 
@@ -132,9 +152,25 @@ void MapCanvas::paintEvent(QPaintEvent*) {
         p.drawEllipse(s.at, radius_, radius_);
         if (s.bad) p.drawLine(s.at - QPointF(radius_, radius_) * 0.7, s.at + QPointF(radius_, radius_) * 0.7);
         if (radius_ >= 13) {
-            p.setPen(c.lightness() > 120 ? QColor("#0b1622") : QColor("#eaf4fd"));
+            p.setPen(theme::ink_on(c));
             p.drawText(QRectF(s.at.x() - radius_, s.at.y() - radius_, 2 * radius_, 2 * radius_), Qt::AlignCenter, s.name);
         }
+    }
+    for (const auto& s : sites_) {  // 圆点太小写不下名字时，单独标出选中的那一道
+        if (s.ch != selected_ || radius_ >= 13) continue;
+        p.setPen(QPen(QColor(theme::ACCENT_PRIMARY), 1.4));
+        p.setBrush(Qt::NoBrush);
+        p.drawEllipse(s.at, radius_ + 5, radius_ + 5);
+        p.setFont(theme::num_font(13));
+        const QString t = s.name + QStringLiteral(" · ") + (s.known ? QString::number(s.value, 'f', 1) + unit_ : QStringLiteral("没测过"));
+        const double tw = p.fontMetrics().horizontalAdvance(t) + 14;
+        QRectF box(s.at.x() + radius_ + 9, s.at.y() - 32, tw, 22);
+        if (box.right() > area.right()) box.moveRight(s.at.x() - radius_ - 9);
+        if (box.top() < 2) box.moveTop(s.at.y() + 10);
+        p.setBrush(QColor(8, 20, 33, 230));
+        p.drawRoundedRect(box, 3, 3);
+        p.setPen(QColor("#f4fbff"));
+        p.drawText(box, Qt::AlignCenter, t);
     }
     const QRectF bar(width() - 70, 30, 14, std::max(60, height() - 90));
     for (int i = 0; i < static_cast<int>(bar.height()); ++i)
@@ -149,7 +185,8 @@ void MapCanvas::paintEvent(QPaintEvent*) {
         p.drawLine(QPointF(bar.left() - 6, y), QPointF(bar.right(), y));
         p.drawText(QRectF(bar.left() - 96, y - 8, 86, 16), Qt::AlignRight | Qt::AlignVCenter, QStringLiteral("中位 %1").arg(mid_, 0, 'f', 1));
     }
-    if (real_) {
+    if (deep_) p.drawText(QPointF(24, height() - 10), QStringLiteral("每列一根丝，从上到下由浅到深（%1–%2 µm）").arg(y0, 0, 'f', 0).arg(y1, 0, 'f', 0));
+    if (real_ && !deep_) {
         const double um = std::pow(10.0, std::floor(std::log10(std::max(1.0, sx / 3))));
         p.drawLine(QPointF(24, height() - 14), QPointF(24 + um * k, height() - 14));
         p.drawText(QPointF(30 + um * k, height() - 10), QStringLiteral("%1 µm").arg(um));

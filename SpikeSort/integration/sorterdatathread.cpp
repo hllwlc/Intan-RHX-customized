@@ -49,8 +49,8 @@ void SorterDataThread::refreshLayout() {
         plan_ = std::move(plan);
         digitalIn_ = fifo_->getDigitalWaveformPointer("DIGITAL-IN-WORD");
         numChannels_.store(static_cast<int>(ampNames_.size()));
+        layoutVersion_.fetch_add(1);  // 和读取计划一起换，块上记的版本才对得上
     }
-    layoutVersion_.fetch_add(1);
 }
 
 std::vector<std::string> SorterDataThread::channelNames() const {
@@ -101,6 +101,7 @@ void SorterDataThread::run() {
             std::lock_guard<std::mutex> lk(planMtx_);
             blk.num_channels = static_cast<int>(plan_.size());
             blk.block_len = n;
+            blk.layout = layoutVersion_.load();
             blk.sample_rate_hz = sampleRate();
             const uint32_t raw = fifo_->getTimeStamp(WaveformFifo::ReaderSorter, 0);
             first = raw;

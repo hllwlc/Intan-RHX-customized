@@ -69,14 +69,42 @@ void ScopePlot::set_data(ScopeData d) {
     const float want = nice_scale(hi * 1.05f);
     // 变大立刻跟；变小要连着约 1 秒都用不上才收，刻度始终是整数
     small_ = hi * 1.6f < scale_ ? small_ + 1 : 0;
-    if (want >= scale_ || small_ > 25) { scale_ = want; small_ = 0; }
+    if (!dragging_ && (want >= scale_ || small_ > 25)) { scale_ = want; small_ = 0; }
+    update();
+}
+
+QRectF ScopePlot::area() const { return QRectF(46, 8, width() - 54, height() - 30); }
+
+bool ScopePlot::near_threshold(const QPointF& at) const {
+    if (!editable_ || !data_.has_threshold || data_.trace.size() < 2) return false;
+    const QRectF a = area();
+    const double y = a.center().y() - a.height() / 2 * std::clamp(data_.threshold / scale_, -1.0f, 1.0f);
+    return a.contains(QPointF(at.x(), a.center().y())) && std::fabs(at.y() - y) <= 7;
+}
+void ScopePlot::mousePressEvent(QMouseEvent* e) {
+    if (e->button() != Qt::LeftButton || !near_threshold(e->position())) { e->ignore(); return; }
+    dragging_ = true;
+    drag_uv_ = data_.threshold;
+    update();
+}
+void ScopePlot::mouseMoveEvent(QMouseEvent* e) {
+    if (!editable_) { e->ignore(); return; }
+    if (!dragging_) { setCursor(near_threshold(e->position()) ? Qt::SizeVerCursor : Qt::ArrowCursor); return; }
+    const QRectF a = area();
+    drag_uv_ = std::clamp(static_cast<float>((a.center().y() - e->position().y()) / (a.height() / 2) * scale_), -scale_, -5.0f);
+    update();
+}
+void ScopePlot::mouseReleaseEvent(QMouseEvent* e) {
+    if (!dragging_) { e->ignore(); return; }
+    dragging_ = false;
+    if (std::fabs(drag_uv_ - data_.threshold) > 0.05f) emit thresholdDragged(drag_uv_);
     update();
 }
 
 void ScopePlot::paintEvent(QPaintEvent*) {
     QPainter p(this);
     p.fillRect(rect(), QColor(theme::BG_PLOT));
-    const QRectF a(46, 8, width() - 54, height() - 30);
+    const QRectF a = area();
     if (data_.trace.size() < 2) { hud::placeholder(p, rect(), QStringLiteral("等待波形")); return; }
     const double mid = a.center().y(), amp = a.height() / 2;
     auto yof = [&](float v) { return mid - amp * std::clamp(v / scale_, -1.0f, 1.0f); };
@@ -129,12 +157,14 @@ void ScopePlot::paintEvent(QPaintEvent*) {
         draw_unit_marker(p, m.uid, QPointF(a.left() + a.width() * at / n, a.bottom() + 4), 3.2, c);
     }
     if (data_.has_threshold) {
-        const double y = yof(data_.threshold);
-        p.setPen(QPen(QColor(theme::ACCENT_AMBER), 1.2, Qt::DashLine));
+        const float shown = dragging_ ? drag_uv_ : data_.threshold;
+        const double y = yof(shown);
+        p.setPen(QPen(QColor(theme::ACCENT_AMBER), dragging_ ? 2.0 : 1.2, dragging_ ? Qt::SolidLine : Qt::DashLine));
         p.drawLine(QPointF(a.left(), y), QPointF(a.right(), y));
-        p.setFont(theme::num_font(10, false));
-        const QString t = QStringLiteral("阈值 %1 µV").arg(data_.threshold, 0, 'f', 1).replace('-', QChar(0x2212));
-        const QRectF tag(a.left() + 1, y + 2, p.fontMetrics().horizontalAdvance(t) + 8, 13);
+        p.setFont(theme::num_font(dragging_ ? 12 : 10, false));
+        const QString t = (dragging_ ? QStringLiteral("松手后阈值改为 %1 µV") : QStringLiteral("阈值 %1 µV")).arg(shown, 0, 'f', 1).replace('-', QChar(0x2212));
+        const double tw = p.fontMetrics().horizontalAdvance(t) + 8;
+        const QRectF tag(a.right() - tw - 2, a.top() + 1, tw, dragging_ ? 17 : 13);
         p.fillRect(tag, QColor(8, 20, 33, 225));
         p.drawText(tag, Qt::AlignCenter, t);
     }
@@ -152,6 +182,9 @@ void OverlayPlot::set_waves(std::vector<LabeledWave> waves, int64_t now, double 
     fs_ = fs;
     update();
 }
+
+void OverlayPlot::keep_reference(const QString& label) { reference_ = means_; reference_at_ = label; update(); }
+void OverlayPlot::clear_reference() { reference_.clear(); update(); }
 
 void OverlayPlot::paintEvent(QPaintEvent*) {
     QPainter p(this);
@@ -211,6 +244,19 @@ void OverlayPlot::paintEvent(QPaintEvent*) {
         for (size_t i = 0; i < W; ++i) poly << QPointF(xof(static_cast<double>(i)), yof(w.waveform[i]));
         p.drawPolyline(poly);
     }
+    for (const auto& r : reference_) {
+        if (r.second.size() != W) continue;
+        QPolygonF poly;
+        for (size_t i = 0; i < W; ++i) poly << QPointF(xof(static_cast<double>(i)), yof(r.second[i]));
+        p.setPen(QPen(theme::unit_color(r.first).lighter(135), 1.8, Qt::DashLine));
+        p.drawPolyline(poly);
+    }
+    if (!reference_.empty()) {
+        p.setFont(theme::font(11));
+        p.setPen(QColor("#b4c8d9"));
+        p.drawText(QRectF(a.left(), a.top() + 2, a.width() - 4, 15), Qt::AlignRight, QStringLiteral("虚线 = %1 留的对照").arg(reference_at_));
+    }
+    means_.clear();
     p.setFont(theme::num_font(12));
     std::vector<QRectF> used;
     for (auto& m : mean) {
@@ -222,6 +268,7 @@ void OverlayPlot::paintEvent(QPaintEvent*) {
             poly << QPointF(xof(static_cast<double>(i)), yof(m.second.first[i]));
             if (m.second.first[i] < m.second.first[low]) low = i;
         }
+        means_[m.first] = m.second.first;
         p.setPen(QPen(QColor(4, 12, 20, 200), 4.6));
         p.drawPolyline(poly);
         p.setPen(QPen(theme::unit_color(m.first), 2.4));
@@ -365,15 +412,15 @@ void HistPlot::paintEvent(QPaintEvent*) {
     p.setFont(theme::font(11));
     p.setPen(QColor("#b4c8d9"));
     p.drawText(QRectF(8, 3, width() - 12, 16), Qt::AlignLeft | Qt::AlignVCenter, p.fontMetrics().elidedText(d_.title, Qt::ElideRight, width() - 14));
-    const QRectF a(36, 24, width() - 44, height() - 24 - 28);
+    const QRectF a(36, 26, width() - 46, height() - 26 - 28);
     float hi = 0.0f;
     for (float v : d_.y) hi = std::max(hi, v);
     if (d_.y.empty() || hi <= 0) { hud::placeholder(p, rect(), d_.empty_text.isEmpty() ? QStringLiteral("放电还不够") : d_.empty_text); return; }
     const double tick = hud::nice_step(hi, 2);
-    hi *= 1.08f;
+    hi = static_cast<float>(std::ceil(hi / tick - 1e-6) * tick);  // 顶上一定有刻度，柱子不冲出去
     p.setRenderHint(QPainter::Antialiasing);
     p.setFont(theme::num_font(10, false));
-    for (double v = tick; v <= hi; v += tick) {
+    for (double v = tick; v <= hi * 1.0001; v += tick) {
         const double y = a.bottom() - a.height() * v / hi;
         p.setPen(QColor(theme::GRID));
         p.drawLine(QPointF(a.left(), y), QPointF(a.right(), y));
@@ -381,7 +428,7 @@ void HistPlot::paintEvent(QPaintEvent*) {
         p.drawText(QRectF(0, y - 7, 32, 14), Qt::AlignRight | Qt::AlignVCenter, QString::number(v, 'g', 4));
     }
     p.setPen(QColor(theme::PLOT_MUTED));
-    p.drawText(QRectF(0, a.bottom() - 7, 32, 14), Qt::AlignRight | Qt::AlignVCenter, "0");
+    p.drawText(QRectF(0, a.bottom() - 11, 32, 14), Qt::AlignRight | Qt::AlignVCenter, "0");
     if (!d_.y_unit.isEmpty()) p.drawText(QRectF(0, a.top() - 16, 32, 14), Qt::AlignRight | Qt::AlignVCenter, d_.y_unit);
     auto xof = [&](double v) { return a.left() + a.width() * (v - d_.x0) / (d_.x1 - d_.x0); };
     const double bw = a.width() / d_.y.size();

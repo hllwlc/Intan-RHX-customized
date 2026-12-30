@@ -87,9 +87,10 @@ private:
     QElapsedTimer freeSpaceTimer;
     qint64 freeDiskBytes = -1;
 
-    volatile bool keepGoing;
-    volatile bool running;
-    volatile bool stopThread;
+    std::atomic<bool> keepGoing;
+    std::atomic<bool> running;
+    std::atomic<bool> stopThread;
+    int sorterTriggersSeen = 0;
 
     std::vector<float*> boardAdcWaveform;
     uint16_t* boardDigitalInWaveform;

@@ -32,57 +32,75 @@ std::vector<int> correlogram(const std::vector<int64_t>& a, const std::vector<in
     return h;
 }
 
+int response_bin(int64_t since_trigger, double bin_samples, int pre_bins, int post_bins) {
+    const auto b = static_cast<int64_t>(std::floor(static_cast<double>(since_trigger) / bin_samples)) + pre_bins;
+    return b >= 0 && b < pre_bins + post_bins ? static_cast<int>(b) : -1;
+}
+
 PeriStimulus peri_stimulus(const std::vector<int64_t>& t, const std::vector<int64_t>& triggers, double fs,
-                           double pre_ms, double post_ms, double bin_ms) {
+                           int pre_bins, int post_bins, double bin_ms) {
     PeriStimulus r;
-    r.counts.assign(std::max(1, static_cast<int>(std::lround((pre_ms + post_ms) / bin_ms))), 0);
+    r.counts.assign(static_cast<size_t>(std::max(1, pre_bins + post_bins)), 0);
     r.trials.reserve(triggers.size());
+    const double bin = bin_ms * fs / 1000.0;
     for (int64_t s : triggers) {
         std::vector<float> row;
-        const auto from = static_cast<int64_t>(std::ceil(s - pre_ms * fs / 1000.0));
-        for (auto it = std::lower_bound(t.begin(), t.end(), from); it != t.end(); ++it) {
-            const double ms = (*it - s) * 1000.0 / fs;
-            if (ms >= post_ms) break;
-            const int b = static_cast<int>(std::floor((ms + pre_ms) / bin_ms));
-            if (b < 0 || b >= static_cast<int>(r.counts.size())) continue;
+        const auto from = s - static_cast<int64_t>(std::ceil(pre_bins * bin)) - 1;
+        const auto to = s + static_cast<int64_t>(std::ceil(post_bins * bin));
+        for (auto it = std::lower_bound(t.begin(), t.end(), from); it != t.end() && *it <= to; ++it) {
+            const int b = response_bin(*it - s, bin, pre_bins, post_bins);
+            if (b < 0) continue;
             ++r.counts[b];
-            row.push_back(static_cast<float>(ms));
+            row.push_back(static_cast<float>((*it - s) * 1000.0 / fs));
         }
         r.trials.push_back(std::move(row));
     }
     return r;
 }
 
-ResponseSummary summarize_response(const uint32_t* counts, int bins, int trials, double pre_ms, double bin_ms,
-                                   double mask_ms) {
-    ResponseSummary r;
-    const int zero = static_cast<int>(std::lround(pre_ms / bin_ms));
-    if (trials < 5 || zero < 5 || bins <= zero) return r;
-    const double per_hz = 1000.0 / (bin_ms * trials);  // 每格峰数 → Hz
+namespace {
+// P(X ≥ k)，X ~ 二项(n, p)。从第 k 项用对数算起，再逐项递推，大计数也不会下溢成 0。
+double binomial_tail(int64_t k, int64_t n, double p) {
+    if (k <= 0) return 1.0;
+    if (k > n) return 0.0;
+    const double nn = static_cast<double>(n), kk = static_cast<double>(k);
+    double term = std::exp(std::lgamma(nn + 1) - std::lgamma(kk + 1) - std::lgamma(nn - kk + 1) + kk * std::log(p) + (nn - kk) * std::log1p(-p));
+    const double odds = p / (1.0 - p);
     double sum = 0.0;
+    for (int64_t x = k; x <= n; ++x) {
+        sum += term;
+        const double next = term * odds * static_cast<double>(n - x) / static_cast<double>(x + 1);
+        if (next < term && next < sum * 1e-16) break;
+        term = next;
+    }
+    return std::min(1.0, sum);
+}
+}  // namespace
+
+ResponseSummary summarize_response(const uint32_t* counts, int bins, int trials, int pre_bins, double bin_ms,
+                                   double mask_ms, double min_spacing_ms) {
+    using Issue = ResponseSummary::Issue;
+    ResponseSummary r;
+    const int zero = pre_bins;
+    if (trials < 5) { r.issue = Issue::FewTrials; return r; }
+    if (zero < 5) { r.issue = Issue::FewBaseline; return r; }
+    const double per_hz = 1000.0 / (bin_ms * trials);  // 每格峰数 → Hz
+    int64_t sum = 0;
     for (int i = 0; i < zero; ++i) sum += counts[i];
-    const double mean = sum / zero;
     int best = -1, compared = 0;
     for (int i = zero; i < bins; ++i) {
         if ((i - zero) * bin_ms < mask_ms) continue;
         ++compared;
         if (best < 0 || counts[i] > counts[best]) best = i;
     }
-    if (best < 0) return r;
-    r.valid = true;
-    r.baseline_hz = static_cast<float>(mean * per_hz);
+    if (best < 0) { r.issue = Issue::AllMasked; return r; }
+    r.baseline_hz = static_cast<float>(static_cast<double>(sum) / zero * per_hz);
     r.peak_hz = static_cast<float>(counts[best] * per_hz);
     r.peak_ms = static_cast<float>((best - zero + 0.5) * bin_ms);
-    // 基线多算一个峰再求均值，基线很安静时不至于把一两个峰当成响应。
-    const double mu = (sum + 1.0) / zero;
-    double term = std::exp(-mu), below = 0.0;
-    for (uint32_t k = 0; k < counts[best]; ++k) { below += term; term *= mu / (k + 1); }
-    double tail = 1.0 - below;
-    if (tail < 1e-12) {  // 相减已没有有效数字，直接累加尾部
-        tail = 0.0;
-        for (uint32_t k = counts[best]; k < counts[best] + 200 && term > 0; ++k) { tail += term; term *= mu / (k + 1); }
-    }
-    r.chance = static_cast<float>(std::min(1.0, tail * compared));
+    if (min_spacing_ms < bin_ms) { r.issue = Issue::TooDense; return r; }
+    r.valid = true;
+    const int64_t k = counts[best];
+    r.chance = static_cast<float>(std::min(1.0, compared * binomial_tail(k, sum + k, 1.0 / (zero + 1))));
     return r;
 }
 

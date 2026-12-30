@@ -1,5 +1,7 @@
 #include "single_channel_panel.h"
 
+#include <QToolButton>
+#include <QDateTime>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPainter>
@@ -19,11 +21,12 @@ namespace app {
 // ---- UnitCard ----
 UnitCard::UnitCard(QWidget* parent) : QWidget(parent) { setFixedSize(292, 164); }
 
-void UnitCard::set_data(UnitSummary u, int64_t total, std::vector<LabeledWave> waves, std::vector<int> acg) {
+void UnitCard::set_data(UnitSummary u, int64_t total, std::vector<LabeledWave> waves, std::vector<int> acg, float scale) {
     u_ = u;
     total_ = total;
     waves_ = std::move(waves);
     acg_ = std::move(acg);
+    scale_ = scale;
     update();
 }
 
@@ -48,8 +51,9 @@ void UnitCard::paintEvent(QPaintEvent*) {
     const QRectF wave(8, 30, 138, 84), hist(152, 30, 132, 84);
     p.fillRect(wave, QColor(theme::BG_PLOT));
     p.fillRect(hist, QColor(theme::BG_PLOT));
-    float hi = 20;
-    for (const auto& w : waves_) for (float v : w.waveform) hi = std::max(hi, std::fabs(v));
+    const float hi = scale_;  // 同一道的几张卡用同一量程，可以直接比大小；个别离群的细线会被裁掉
+    p.save();
+    p.setClipRect(wave);
     std::vector<double> mean;
     auto poly = [&](const auto& w) {
         QPolygonF q;
@@ -66,6 +70,7 @@ void UnitCard::paintEvent(QPaintEvent*) {
         for (size_t i = 0; i < std::min(mean.size(), w.waveform.size()); ++i) mean[i] += w.waveform[i] / waves_.size();
     }
     if (!mean.empty()) { p.setPen(QPen(c.lighter(115), 2)); p.drawPolyline(poly(mean)); }
+    p.restore();
     p.setFont(theme::num_font(10, false));
     p.setPen(QColor(theme::PLOT_MUTED));
     p.drawText(wave.adjusted(4, 1, -4, 0), Qt::AlignLeft | Qt::AlignTop, QStringLiteral("±%1 µV").arg(std::lround(hi)));
@@ -78,9 +83,11 @@ void UnitCard::paintEvent(QPaintEvent*) {
         q.setAlpha(210);
         p.setBrush(q);
         for (size_t i = 0; i < acg_.size(); ++i) {
-            const double h = (hist.height() - 20) * acg_[i] / top;
-            if (h > 0) p.drawRect(QRectF(hist.left() + 3 + i * bw, hist.bottom() - 14 - h, std::max(1.0, bw - 0.4), h));
+            const double h = (hist.height() - 24) * acg_[i] / top;
+            if (h > 0) p.drawRect(QRectF(hist.left() + 3 + i * bw, hist.bottom() - 18 - h, std::max(1.0, bw - 0.4), h));
         }
+        p.setPen(QPen(QColor(theme::ACCENT_AMBER), 1, Qt::DashLine));
+        p.drawLine(QPointF(hist.center().x(), hist.top() + 4), QPointF(hist.center().x(), hist.bottom() - 18));
         p.setPen(QColor(theme::PLOT_MUTED));
         p.drawText(hist.adjusted(4, 0, -4, -1), Qt::AlignHCenter | Qt::AlignBottom, QStringLiteral("自相关 ±25 ms"));
     } else {
@@ -131,15 +138,26 @@ SingleChannelPanel::SingleChannelPanel(std::shared_ptr<StateStore> state, QWidge
     auto* right = new QVBoxLayout();
     right->setSpacing(8);
     scope_card_ = new Card(QStringLiteral("连续波形"), this);
-    scope_card_->set_note(QStringLiteral("检出的放电按单元上色，下方标形状"));
+    scope_card_->set_note(QStringLiteral("检出的放电按单元上色，下方标形状；按住橙色阈值线可以上下拖"));
     scope_ = new ScopePlot(scope_card_);
     scope_card_->body()->addWidget(scope_, 1);
+    scope_->set_threshold_editable(true);
+    connect(scope_, &ScopePlot::thresholdDragged, this, &SingleChannelPanel::thresholdDragged);
     right->addWidget(scope_card_, 30);
     auto* mid = new QHBoxLayout();
     mid->setSpacing(8);
     auto* a = new Card(QStringLiteral("放电波形"), this);
     a->set_note(QStringLiteral("细线为各次放电，越新越亮；粗线为平均"));
     overlay_ = new OverlayPlot(a);
+    keep_btn_ = new QToolButton(a);
+    keep_btn_->setText(QStringLiteral("留对照"));
+    keep_btn_->setCheckable(true);
+    keep_btn_->setToolTip(QStringLiteral("把此刻各单元的平均波形留成虚线，给药、挪电极或刺激之后对着看有没有变。再点一次去掉"));
+    connect(keep_btn_, &QToolButton::toggled, this, [this](bool on) {
+        if (on) overlay_->keep_reference(QDateTime::currentDateTime().toString("HH:mm:ss"));
+        else overlay_->clear_reference();
+    });
+    a->header()->addWidget(keep_btn_);
     a->body()->addWidget(overlay_, 1);
     auto* b = new Card(QStringLiteral("三维特征"), this);
     b->set_note(QStringLiteral("前三个主成分；拖动旋转，滚轮缩放，双击复位"));
@@ -148,7 +166,7 @@ SingleChannelPanel::SingleChannelPanel(std::shared_ptr<StateStore> state, QWidge
     mid->addWidget(a, 1);
     mid->addWidget(b, 1);
     right->addLayout(mid, 46);
-    auto* scroll = new QScrollArea(this);
+    auto* scroll = unit_scroll_ = new QScrollArea(this);
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
     scroll->setFixedHeight(180);
@@ -165,6 +183,7 @@ SingleChannelPanel::SingleChannelPanel(std::shared_ptr<StateStore> state, QWidge
 
 void SingleChannelPanel::set_channel(int ch) {
     if (ch < 0 || ch >= state_->num_channels()) return;
+    if (ch != channel_) keep_btn_->setChecked(false);  // 对照只对这一道有意义
     channel_ = ch;
     mid_.invalidate();
 }
@@ -173,7 +192,7 @@ void SingleChannelPanel::refresh_units() {
     const auto units = state_->unit_summaries(channel_);
     const int64_t total = state_->channel_spike_count(channel_);
     std::map<int, std::vector<int64_t>> t;
-    for (const auto& m : state_->channel_history(channel_)) if (m.uid > 0) t[m.uid].push_back(m.t);
+    for (const auto& m : state_->channel_history(channel_)) if (m.uid > 0) t[m.uid].push_back(apart(m, state_->sample_rate()));
     for (auto it = cards_.begin(); it != cards_.end();) {
         const bool alive = std::any_of(units.begin(), units.end(), [&](const UnitSummary& u) { return u.uid == it->first; });
         if (alive) { ++it; continue; }
@@ -181,6 +200,11 @@ void SingleChannelPanel::refresh_units() {
         it->second->deleteLater();
         it = cards_.erase(it);
     }
+    float scale = 20.0f;
+    for (const auto& u : units) if (u.uid > 0) scale = std::max(scale, 1.5f * std::fabs(u.peak_uv));
+    if (units.size() == 1 && units.front().uid <= 0) scale = std::max(scale, 1.5f * std::fabs(units.front().peak_uv));
+    scale = nice_scale(scale);
+    unit_scroll_->setVisible(!units.empty());  // 没有放电时把地方让给上面的图
     for (const auto& u : units) {
         auto& card = cards_[u.uid];
         if (!card) {
@@ -194,7 +218,7 @@ void SingleChannelPanel::refresh_units() {
         std::sort(q.begin(), q.end());
         std::vector<int> acg;
         if (q.size() >= 10) acg = correlogram(q, q, state_->sample_rate(), 25, 1, true);
-        card->set_data(u, total, state_->channel_unit_waveforms(channel_, u.uid), std::move(acg));
+        card->set_data(u, total, state_->channel_unit_waveforms(channel_, u.uid), std::move(acg), scale);
     }
 }
 
@@ -217,7 +241,9 @@ void SingleChannelPanel::refresh() {
     for (const auto& u : state_->unit_summaries(channel_)) if (u.uid > 0) { ++units; best = std::max(best, u.snr); }
     const double sec = state_->sorted_samples() / state_->sample_rate();
     auto uv = [&](float v) { return n.valid ? QStringLiteral("%1 µV").arg(v, 0, 'f', 1) : QStringLiteral("—"); };
-    values_["rate"]->setText(QStringLiteral("%1 Hz").arg(state_->channel_rate(channel_), 0, 'f', 1));
+    const auto shown = state_->numbers();
+    const float rate = channel_ < static_cast<int>(shown->live.ch.size()) ? shown->live.ch[channel_].rate : 0.0f;
+    values_["rate"]->setText(QStringLiteral("%1 Hz").arg(rate, 0, 'f', 1));
     values_["mean"]->setText(sec > 0.5 ? QStringLiteral("%1 Hz").arg(state_->channel_spike_count(channel_) / sec, 0, 'f', 1) : QStringLiteral("—"));
     values_["spikes"]->setText(hud::compact(static_cast<double>(state_->channel_spike_count(channel_))));
     values_["units"]->setText(QString::number(units));

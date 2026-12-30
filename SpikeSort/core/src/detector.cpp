@@ -32,53 +32,63 @@ void StreamingDetector::adopt_stream(const StreamingDetector& o) {
     next_allowed_ts_ = o.next_allowed_ts_;
     recent_ = o.recent_;
     held_ = o.held_;
+    quiet_from_ = o.quiet_from_;
     quiet_until_ = o.quiet_until_;
     artifacts_suppressed_.store(o.artifacts_suppressed_.load());
 }
 
-// 按时间排好后滑窗数「不同通道」，达到门槛的窗内事件整体剔除；
+// 开了剔除时：按时间排好后滑窗数「不同通道」，达到门槛的窗内事件整体剔除；
 // 之后 coincidence_tail 内的零星事件是放大器恢复时的余波，也剔除。
+// horizon：早于它的峰已经到齐。更晚的峰（剔除时再加一个窗长）先扣住，和下一块一起定，
+// 这样分块处理和整段处理结果一致，跨块输出也不会时间倒退。
 void StreamingDetector::filter_coincident(std::vector<SpikeSnippet>& snips, int num_channels, int64_t horizon) {
-    if (!held_.empty()) {
-        snips.insert(snips.begin(), std::make_move_iterator(held_.begin()), std::make_move_iterator(held_.end()));
-        held_.clear();
-    }
-    if (!p_.reject_coincident || snips.empty() || num_channels < p_.coincidence_min_channels) return;
-    const int min_hits = std::max(6, static_cast<int>(std::ceil(p_.coincidence_ratio * num_channels)));
-    const int64_t win = p_.coincidence_window;
-
-    struct Entry { int64_t ts; int32_t ch; int idx; };
-    std::vector<Entry> es;
-    es.reserve(recent_.size() + snips.size());
-    for (const auto& r : recent_) es.push_back({r.first, r.second, -1});
-    for (size_t i = 0; i < snips.size(); ++i)
-        es.push_back({snips[i].timestamp, snips[i].channel_index, static_cast<int>(i)});
-    std::sort(es.begin(), es.end(), [](const Entry& a, const Entry& b) { return a.ts < b.ts; });
-
+    snips.insert(snips.end(), std::make_move_iterator(held_.begin()), std::make_move_iterator(held_.end()));
+    held_.clear();
+    std::stable_sort(snips.begin(), snips.end(), [](const SpikeSnippet& a, const SpikeSnippet& b) { return a.timestamp < b.timestamp; });
+    const bool on = p_.reject_coincident && num_channels >= p_.coincidence_min_channels;
+    const int64_t win = on ? p_.coincidence_window : 0;
     std::vector<char> rejected(snips.size(), 0);
-    std::unordered_map<int32_t, int> count;
-    int distinct = 0;
-    size_t left = 0, marked = 0;
-    for (size_t right = 0; right < es.size(); ++right) {
-        if (count[es[right].ch]++ == 0) ++distinct;
-        while (es[right].ts - es[left].ts > win) {
-            if (--count[es[left].ch] == 0) --distinct;
-            ++left;
-        }
-        if (distinct >= min_hits) {
-            for (size_t k = std::max(left, marked); k <= right; ++k) {
-                if (es[k].idx >= 0) rejected[es[k].idx] = 1;
-                marked = k + 1;
+    if (on) {
+        const int min_hits = std::max(6, static_cast<int>(std::ceil(p_.coincidence_ratio * num_channels)));
+        struct Entry { int64_t ts; int32_t ch; int idx; };
+        std::vector<Entry> es;
+        es.reserve(recent_.size() + snips.size());
+        for (const auto& r : recent_) es.push_back({r.first, r.second, -1});
+        for (size_t i = 0; i < snips.size(); ++i)
+            es.push_back({snips[i].timestamp, snips[i].channel_index, static_cast<int>(i)});
+        std::sort(es.begin(), es.end(), [](const Entry& a, const Entry& b) { return a.ts < b.ts; });
+
+        std::unordered_map<int32_t, int> count;
+        int distinct = 0;
+        size_t left = 0, marked = 0;
+        for (size_t right = 0; right < es.size(); ++right) {
+            const int64_t ts = es[right].ts;
+            if (count[es[right].ch]++ == 0) ++distinct;
+            while (ts - es[left].ts > win) {
+                if (--count[es[left].ch] == 0) --distinct;
+                ++left;
             }
-            quiet_until_ = std::max(quiet_until_, es[right].ts + p_.coincidence_tail);
-        } else if (es[right].ts <= quiet_until_ && es[right].idx >= 0) {
-            rejected[es[right].idx] = 1;
+            if (distinct >= min_hits) {
+                for (size_t k = std::max(left, marked); k <= right; ++k) {
+                    if (es[k].idx >= 0) rejected[es[k].idx] = 1;
+                    marked = k + 1;
+                }
+                if (ts > quiet_until_ || ts < quiet_from_) quiet_from_ = ts;  // 新的一次伪迹；连着的只延长
+                quiet_until_ = std::max(quiet_until_, ts + p_.coincidence_tail);
+            } else if (ts >= quiet_from_ && ts <= quiet_until_ && es[right].idx >= 0) {
+                rejected[es[right].idx] = 1;
+            }
         }
+        recent_.clear();  // 被扣住的峰下一块会重新参与，不放进来，免得数两次
+        for (const auto& e : es) {
+            const bool pending = e.idx >= 0 && !rejected[e.idx] && e.ts + win >= horizon;
+            if (e.ts + 2 * win >= horizon && !pending) recent_.emplace_back(e.ts, e.ch);
+        }
+    } else {
+        recent_.clear();
+        quiet_from_ = INT64_MAX;
+        quiet_until_ = INT64_MIN;
     }
-    auto pending = [&](const Entry& e) { return e.idx >= 0 && !rejected[e.idx] && e.ts + win >= horizon; };
-    recent_.clear();  // 被扣住的峰下一块会重新参与，不放进来，免得数两次
-    for (const auto& e : es)
-        if (e.ts + 2 * win >= horizon && !pending(e)) recent_.emplace_back(e.ts, e.ch);
     size_t w = 0;
     for (size_t i = 0; i < snips.size(); ++i) {
         if (rejected[i]) { artifacts_suppressed_++; continue; }
@@ -105,6 +115,7 @@ void StreamingDetector::reset() {
     next_allowed_ts_.clear();
     recent_.clear();
     held_.clear();
+    quiet_from_ = INT64_MAX;
     quiet_until_ = INT64_MIN;
     artifacts_suppressed_.store(0);
 }
@@ -142,6 +153,7 @@ std::vector<SpikeSnippet> StreamingDetector::process_block(
         next_allowed_ts_.clear();
         recent_.clear();
         held_.clear();  // 断点之前没定论的峰和检波尾部一样丢弃
+        quiet_from_ = INT64_MAX;
         quiet_until_ = INT64_MIN;  // 时间戳可能从头计，旧的截止时刻作废
         comb_len = T;
         combined_ts_start = block.timestamp_start;

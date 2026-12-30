@@ -76,6 +76,7 @@ private:
     float share_ = 0;
     int64_t last_t_ = -1;  // 时频图画到哪一刻
     double fall_hz_ = 0;
+    int segment_ = -1;
     QComboBox *range_, *mains_;
     QLabel* verdict_;
     Card *psd_card_, *fall_card_, *rhythm_card_;

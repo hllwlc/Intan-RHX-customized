@@ -49,12 +49,14 @@ std::vector<std::vector<std::string>> rows_of(const std::string& t) {
 bool ChannelMap::parse(const std::string& csv, std::string& err) {
     const std::string body = csv.compare(0, 3, "\xEF\xBB\xBF") == 0 ? csv.substr(3) : csv;
     const auto rows = rows_of(body);
-    int cn = -1, cx = -1, cy = -1;
+    int cn = -1, cx = -1, cy = -1, cz = -1, cs = -1;
     for (int i = 0; i < static_cast<int>(rows[0].size()); ++i) {
         const std::string h = rows[0][i];
         if (h == "原生通道名" || upper(h) == "NATIVE_NAME") cn = i;
         else if (upper(h) == "X" || upper(h) == "X_UM") cx = i;
         else if (upper(h) == "Y" || upper(h) == "Y_UM") cy = i;
+        else if (upper(h) == "Z" || upper(h) == "Z_UM" || h == "深度") cz = i;
+        else if (upper(h) == "SHANK" || h == "丝" || h == "杆") cs = i;
     }
     if (cn < 0 || cx < 0 || cy < 0) { err = "表头缺少「原生通道名」「x」「y」中的某一列"; return false; }
     std::map<std::string, ChannelPos> out;
@@ -67,10 +69,13 @@ bool ChannelMap::parse(const std::string& csv, std::string& err) {
         ChannelPos p;
         if (name.empty()) { err = line + "没有通道名"; return false; }
         if (!number(row[cx], p.x) || !number(row[cy], p.y)) { err = line + "坐标不是数字"; return false; }
+        if (cz >= 0 && (cz >= static_cast<int>(row.size()) || !number(row[cz], p.z))) { err = line + "深度不是数字"; return false; }
+        if (cs >= 0 && cs < static_cast<int>(row.size())) p.shank = row[cs];
         if (!out.emplace(name, p).second) { err = line + "通道 " + name + " 重复"; return false; }
     }
     if (out.empty()) { err = "表里没有任何通道"; return false; }
     pos_ = std::move(out);
+    deep_ = cz >= 0;
     return true;
 }
 

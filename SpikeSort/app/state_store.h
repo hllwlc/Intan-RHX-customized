@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -62,6 +63,7 @@ struct UnitSummary {
     int64_t isi_pairs = 0;
     int64_t isi_short = 0;    // 间隔 < 2 ms 的个数
     float isi_ratio = -1.0f;  // 与同发放率随机放电的期望之比；<0 表示样本不够
+    float isi_expected = 0.0f; // 同发放率的随机放电大约会有几个短间隔
     UnitGrade grade = UnitGrade::Insufficient;
 };
 
@@ -103,7 +105,10 @@ struct SpikeMark {
     int64_t t = 0;
     float peak_uv = 0.0f;
     int32_t uid = 0;
+    int32_t span = 0;  // 第几段连续数据；丢块或重新采集后加一
 };
+// 算间隔、自相关时用的时刻：不同段之间拉开一大截，跨断点的两次放电不会被当成相邻。
+inline int64_t apart(const SpikeMark& m, double fs) { return m.t + m.span * static_cast<int64_t>(60 * fs); }
 
 // 总览页每帧要的全部通道状态，一次加锁取齐。
 struct LiveChannel {
@@ -112,6 +117,7 @@ struct LiveChannel {
     bool bad = false;
     bool measured = false;     // 已有噪声估计
     int64_t last_t = -1;       // 最近一次放电
+    int64_t last_unit_t = -1;  // 最近一次归到单元里的放电
     float sigma = 0.0f;
     float amp99 = 0.0f;
 };
@@ -119,6 +125,12 @@ struct LiveFrame {
     int64_t t_end = 0;
     double fs = 30000.0;
     std::vector<LiveChannel> ch;
+};
+// 界面上写成数字的都从这一份取，约 0.4 秒更新一次：同一屏的几处不会各写各的。
+struct Numbers {
+    uint64_t version = 0;
+    GlobalStats stats;
+    LiveFrame live;
 };
 
 // 示波条一帧：同一时刻的波形和峰，避免两次加锁之间错开。
@@ -147,6 +159,11 @@ struct ResponseConfig {
     double post_ms = 200.0;
     double bin_ms = 2.0;
     double min_gap_ms = 20.0;  // 距上一次有效触发不足这么久的不算（串刺激只取第一个脉冲）
+    // 触发时刻总落在两格交界上，窗口两头取整格；所有图和统计都用这两个格数。
+    int pre_bins() const { return static_cast<int>(pre_ms / bin_ms + 1e-9); }
+    int post_bins() const { return static_cast<int>(post_ms / bin_ms + 1e-9); }
+    double from_ms() const { return -pre_bins() * bin_ms; }
+    double to_ms() const { return post_bins() * bin_ms; }
     bool operator==(const ResponseConfig& o) const {
         return line == o.line && rising == o.rising && pre_ms == o.pre_ms && post_ms == o.post_ms &&
                bin_ms == o.bin_ms && min_gap_ms == o.min_gap_ms;
@@ -159,6 +176,7 @@ struct ResponseResult {
     std::vector<uint32_t> counts;   // (C*B,) 行优先，只含窗口完整的触发
     std::vector<int64_t> trials;    // 计入统计的触发时刻
     int skipped = 0;                // 窗口跨了断点、没有计入的触发
+    int backlog = 0;                // 换条件后正在回算、还没轮到的旧触发
 };
 
 const char* grade_text(UnitGrade g);
@@ -179,6 +197,7 @@ struct StoreData {
         std::vector<float> trace;  // 环形缓冲
         size_t head = 0;
         size_t filled = 0;
+        size_t solid = 0;          // 最近一次断点之后的点数，画波形只画这一段
         ChannelNoise noise;
         float threshold = 0.0f;
         bool has_threshold = false;
@@ -187,7 +206,7 @@ struct StoreData {
         std::deque<int64_t> recent;  // 最近 2 秒的峰时刻
         std::deque<LabeledWave> detail;
         std::deque<SpikeMark> history;
-        int64_t last_spike = -1;
+        int64_t last_spike = -1, last_unit_spike = -1;
         std::map<int, UnitState> units;
     };
 
@@ -212,6 +231,7 @@ struct StoreData {
     // 群体发放：每格 20 ms 的好道峰数；各道发放历史：每格 0.5 s。都是环形缓冲。
     std::vector<uint32_t> pop_;
     std::vector<uint16_t> rate_hist_;  // (C*kHistCols,)
+    std::vector<int32_t> hist_cover_;  // 每格实际分选过的样本数；没有数据和没有放电是两回事
     int64_t pop_bin_ = -1;             // 已推进到的最新一格
     int64_t hist_bin_ = -1;
     int64_t hist_from_ = 0;            // 最早有数据的一格
@@ -225,7 +245,9 @@ struct StoreData {
 
     ResponseResult resp_;
     std::deque<int64_t> resp_pending_; // 已到、窗口还没走完的触发
+    std::deque<int64_t> resp_backlog_; // 换条件后等着回算的旧触发，界面每次刷新算一小批
     int64_t resp_last_ = -1;
+    int64_t resp_from_ = 0;            // 点过「重新累计」的时刻，更早的触发不再算进来
 
     std::vector<float> wide_;          // 关注通道的宽带波形，环形
     size_t wide_head_ = 0, wide_filled_ = 0;
@@ -263,6 +285,7 @@ public:
     int64_t clock_offset() const;  // 连续样本时钟 = RHX 时间戳 + 偏移
     int64_t total_spikes() const;
     GlobalStats compute_stats() const;
+    std::shared_ptr<const Numbers> numbers() const;  // 超过 0.4 秒才重算；version 变了才需要改界面上的字
 
     std::vector<float> channel_trace(int ch, int max_points) const;
     ChannelNoise channel_noise(int ch) const;
@@ -290,13 +313,15 @@ public:
     std::vector<RasterEvent> events_since(uint64_t& cursor, int64_t& t_end) const;
     // 最近 bins 格（每格 kPopBinS）的好道峰数，末尾是最新的完整一格；end_bin 是它的编号。
     std::vector<uint32_t> population(int bins, int64_t& end_bin) const;
-    // 各道发放率历史（Hz），行优先 (C*cols)，列从旧到新，每列 kHistBinS 秒；没有数据的格为 -1。
+    // 各道发放率历史（Hz），行优先 (C*cols)，列从旧到新，每列 kHistBinS 秒；没有数据（丢块、没采集）的格为 -1。
     std::vector<float> rate_history(int cols) const;
 
     std::vector<TriggerLine> trigger_lines() const;  // 只列出现过边沿的数字输入
     std::vector<int64_t> trigger_times(int line, bool rising, int64_t from) const;
-    void set_response(const ResponseConfig& cfg);    // 条件变了会用保留的最近 60 秒重算
+    void set_response(const ResponseConfig& cfg);    // 条件变了会用保留的最近 60 秒重算，排队等 work_response
+    void work_response(double budget_ms);            // 回算排着队的旧触发，用完时限就返回；界面线程调用，不长时间占锁
     void restart_response();                         // 从现在开始重新累计
+    ResponseConfig response_config() const;
     ResponseResult response() const;
 
     // 关注通道的宽带波形，截止到 t_end（负数 = 最新）。存得不够长时返回较短的一段；t_end 已经被冲掉时返回空。
@@ -320,6 +345,8 @@ private:
     void advance_bins_locked();
     void record_digital_locked(const sorter::WaveformBlock& b, int64_t t0);
     void break_coverage_locked();
+    GlobalStats stats_locked() const;
+    LiveFrame live_locked() const;
     void add_trigger_locked(int64_t t);
     void settle_response_locked();
     void add_trial_locked(int64_t t);
@@ -327,6 +354,10 @@ private:
     int detail_cap() const { return ch_.size() > 256 ? 200 : kMaxDetail; }
 
     mutable std::mutex mtx_;
+    mutable std::mutex numbers_mtx_;
+    mutable std::shared_ptr<const Numbers> numbers_;
+    mutable int64_t numbers_ms_ = 0;
+    mutable std::atomic<bool> numbers_stale_{false};  // 刚清过数据，下次来取必须重算
 
     static constexpr int kMaxDetail = 600;
     static constexpr int kMaxTrace = 15000;

@@ -190,6 +190,7 @@ public:
     // SpikeSort 模块的放电触发：armed 时录盘线程看 active，不看数字/模拟触发通道。
     std::atomic<bool> sorterTriggerArmed{false};
     std::atomic<bool> sorterTriggerActive{false};
+    std::atomic<int> sorterTriggerCount{0};     // Counts rising edges, so a burst that starts and ends between two polls is not lost.
     DiscreteItemList* triggerSource;
     DiscreteItemList* triggerPolarity;
     DoubleRangeItem* triggerAnalogVoltageThreshold;

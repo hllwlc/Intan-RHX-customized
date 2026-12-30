@@ -66,7 +66,7 @@ private:
     std::unordered_map<int32_t, int64_t> next_allowed_ts_;
     std::vector<std::pair<int64_t, int32_t>> recent_;  // 最近已有定论的事件（跨块判同步）
     std::vector<SpikeSnippet> held_;                   // 还不能定论、扣到下一块的峰
-    int64_t quiet_until_ = INT64_MIN;  // 最近一次同步伪迹的尾巴到哪为止
+    int64_t quiet_from_ = INT64_MAX, quiet_until_ = INT64_MIN;  // 最近一次同步伪迹的余波区间，只剔落在里面的峰
 };
 
 }  // namespace sorter

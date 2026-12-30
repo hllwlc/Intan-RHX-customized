@@ -28,12 +28,24 @@ public:
     explicit ScopePlot(QWidget* parent = nullptr);
     void set_data(ScopeData d);
     int marks() const { return static_cast<int>(data_.marks.size()); }
+    // 允许按住阈值线上下拖；松手时发 thresholdDragged，由主窗口去改阈值。
+    void set_threshold_editable(bool on) { editable_ = on; setMouseTracking(on); }
+
+signals:
+    void thresholdDragged(float uv);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
 
 private:
+    QRectF area() const;
+    bool near_threshold(const QPointF& at) const;
     ScopeData data_;
+    bool editable_ = false, dragging_ = false;
+    float drag_uv_ = 0.0f;
     float scale_ = 50.0f;  // 量程
     int small_ = 0;        // 连续多少帧用不满当前量程
 };
@@ -47,12 +59,18 @@ public:
     void set_waves(std::vector<LabeledWave> waves, int64_t now, double fs);
     void set_threshold(float t) { threshold_ = t; }
     void set_title(const QString& t) { title_ = t; }
+    // 把此刻各单元的平均波形留成虚线，和后面的对着看（给药、挪电极、刺激前后）。
+    void keep_reference(const QString& label);
+    void clear_reference();
+    bool has_reference() const { return !reference_.empty(); }
 
 protected:
     void paintEvent(QPaintEvent* event) override;
 
 private:
     std::vector<LabeledWave> waves_;
+    std::map<int, std::vector<double>> means_, reference_;
+    QString reference_at_;
     QString title_;
     int64_t now_ = 0;
     double fs_ = 30000.0;

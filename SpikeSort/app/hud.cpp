@@ -90,7 +90,7 @@ void KpiTile::paintEvent(QPaintEvent*) {
     const QColor tone = tone_ == Tone::Good ? QColor(theme::ACCENT_PRIMARY)
                       : tone_ == Tone::Warn ? QColor(theme::ACCENT_AMBER)
                       : tone_ == Tone::Bad  ? QColor(theme::ACCENT_DANGER) : QColor("#eaf4fd");
-    if (trend_.size() > 1) {  // 走势垫在数字后面，淡一些
+    if (trend_.size() > 1 && width() >= 170) {  // 走势垫在数字后面，淡一些
         const float hi = std::max(1e-6f, *std::max_element(trend_.begin(), trend_.end()));
         QPainterPath line;
         const double w = r.width() * 0.40, h = 34, y0 = r.top() + 52, x0 = r.right() - w - 10;  // 放右侧，不压文字

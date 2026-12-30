@@ -40,15 +40,17 @@ public:
     void stop();  // 写完剩余数据再返回
     // 登记某一段用的算法，写进汇总表；开始导出前登记过的也有效。
     void label_segment(int segment, const std::string& text);
-    // 更新某一段已分选的样本数（没有放电的时段也要计入）。
-    void note_exposure(int segment, int64_t samples, int block_len);
     // 停止后调用：把汇总表写进 file 并关闭。
     bool write_summary(std::FILE* file) const;
     bool active() const { return active_.load(); }
     bool failed() const { return failed_.load(); }
     int64_t written() const { return written_.load(); }
     int64_t dropped() const { return dropped_.load(); }
-    void push(const std::vector<SpikeRow>& rows);
+    // 每开始一次导出换一个编号，没在导出时为 0。先取编号再整理事件，提交时编号对不上就整块不收，
+    // 这样停止那一刻的数据块要么连时长带事件都算，要么都不算。
+    int session() const { return session_.load(); }
+    // 一个数据块的事件，连同到这一块为止本段已分选的样本数（没有放电的块也要报时长）。
+    void push(int session, const std::vector<SpikeRow>& rows, int segment, int64_t samples, int block_len);
 
 private:
     struct Tally {
@@ -71,6 +73,8 @@ private:
     std::vector<SpikeRow> pending_;
     bool stop_ = false;
     std::atomic<bool> active_{false};
+    std::atomic<int> session_{0};
+    int sessions_ = 0;
     std::atomic<bool> failed_{false};
     std::atomic<int64_t> written_{0};
     std::atomic<int64_t> dropped_{0};

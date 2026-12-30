@@ -80,15 +80,15 @@ void t_peri_stimulus() {
         trig.push_back(30000 + int64_t(i) * 30000);
         spk.push_back(trig.back() + 30 * 12 + 15);  // 触发后 12.5 ms
     }
-    const auto r = peri_stimulus(spk, trig, kFs, 50, 200, 2);
+    const auto r = peri_stimulus(spk, trig, kFs, 25, 100, 2);
     CHECK(r.counts.size() == 125 && r.counts[25 + 6] == 40, "40 次触发、每次 12.5 ms 后放电：12–14 ms 格计 %d", r.counts[31]);
     std::vector<uint32_t> c(r.counts.begin(), r.counts.end());
-    const auto s = summarize_response(c.data(), 125, 40, 50, 2, 2);
+    const auto s = summarize_response(c.data(), 125, 40, 25, 2, 2);
     CHECK(s.valid && std::fabs(s.peak_ms - 13.0f) < 1e-3 && std::fabs(s.peak_hz - 500.0f) < 0.5f && s.baseline_hz == 0,
           "峰在 %.1f ms、%.0f Hz，基线 %.1f Hz", s.peak_ms, s.peak_hz, s.baseline_hz);
     c[25] = 400;  // 0–2 ms 的刺激伪迹
-    CHECK(std::fabs(summarize_response(c.data(), 125, 40, 50, 2, 2).peak_ms - 13.0f) < 1e-3, "遮挡 2 ms 后，0 ms 处的伪迹不当成响应");
-    CHECK(!summarize_response(c.data(), 125, 4, 50, 2, 2).valid, "触发不到 5 次不给结论");
+    CHECK(std::fabs(summarize_response(c.data(), 125, 40, 25, 2, 2).peak_ms - 13.0f) < 1e-3, "遮挡 2 ms 后，0 ms 处的伪迹不当成响应");
+    CHECK(!summarize_response(c.data(), 125, 4, 25, 2, 2).valid, "触发不到 5 次不给结论");
     // 与刺激无关的随机放电，1000 次里误报「有响应」应不超过约 1%；真有响应时要报得出来。
     std::mt19937 rng(11);
     int wrong = 0, found = 0;
@@ -96,12 +96,31 @@ void t_peri_stimulus() {
         std::poisson_distribution<int> base(rep % 2 ? 0.4 : 4.0);
         std::vector<uint32_t> q(125);
         for (auto& v : q) v = base(rng);
-        wrong += summarize_response(q.data(), 125, 100, 50, 2, 2).chance < 0.01f;
+        wrong += summarize_response(q.data(), 125, 100, 25, 2, 2).chance < 0.01f;
         q[33] += rep % 2 ? 8 : 20;
-        found += summarize_response(q.data(), 125, 100, 50, 2, 2).chance < 0.01f;
+        found += summarize_response(q.data(), 125, 100, 25, 2, 2).chance < 0.01f;
     }
     CHECK(wrong <= 25, "纯随机 1000 次，误报 %d 次", wrong);
     CHECK(found >= 990, "真有响应 1000 次，报出 %d 次", found);
+    // 界面上写着「碰巧的可能不到 1%」，那么各种放电密度下误报率都要守住 1%（基线只有 5 格，估得最不准）。
+    double worst = 0;
+    for (double mean : {1.0, 3.0, 10.0, 20.0, 800.0}) {
+        std::poisson_distribution<int> d(mean);
+        int bad = 0;
+        const int reps = 20000;
+        for (int rep = 0; rep < reps; ++rep) {
+            uint32_t q[25];
+            for (auto& v : q) v = d(rng);
+            bad += summarize_response(q, 25, 100, 5, 10, 2).chance < 0.01f;
+        }
+        worst = std::max(worst, 100.0 * bad / reps);
+    }
+    CHECK(worst <= 1.15, "五种放电密度各 2 万次，误报率最高 %.2f%%", worst);
+    std::vector<uint32_t> big(25, 800);
+    big[12] = 1200;
+    CHECK(summarize_response(big.data(), 25, 100, 5, 10, 2).chance < 1e-6f, "大计数不会算成 1（%.1e）", summarize_response(big.data(), 25, 100, 5, 10, 2).chance);
+    CHECK(summarize_response(big.data(), 25, 100, 5, 10, 2, 1.0).issue == ResponseSummary::Issue::TooDense, "触发比一格还密时不下结论");
+    CHECK(summarize_response(big.data(), 25, 100, 4, 10, 2).issue == ResponseSummary::Issue::FewBaseline, "基线格数不够时单独说明");
 }
 
 void t_response_store() {
@@ -131,8 +150,10 @@ void t_response_store() {
     // 改条件：用保留的数据重算，结果应与一开始就用该条件一致。
     cfg.bin_ms = 5;
     st.set_response(cfg);
+    CHECK(st.response().backlog == 20, "换条件后旧触发先排队（%d 次）", st.response().backlog);
+    st.work_response(1000);
     r = st.response();
-    CHECK(r.trials.size() == 20 && r.counts[(50 + 20) / 5] == 20, "改成 5 ms 一格后立即重算：%u", r.counts[14]);
+    CHECK(r.trials.size() == 20 && r.backlog == 0 && r.counts[(50 + 20) / 5] == 20, "改成 5 ms 一格后立即重算：%u", r.counts[14]);
 
     // 断点：触发刚到、窗口没走完就丢数据，这次不计入。
     f.run(20 * 30000 + 15000 + 1280);
@@ -230,9 +251,8 @@ void t_wide_and_layout() {
     CHECK(st.wide_trace(ch, 500, 200).size() == 200 && st.wide_trace(ch, 500, 13000).empty(), "太早只给有的部分，还没到的时刻返回空");
     for (int64_t t = 128 * 105; t < 128 * 110; t += 128) block(t, 1);  // 丢了 5 块
     x = st.wide_trace(ch, 128 * 11);
-    bool ok = x.size() == 128 * 11 && x.front() == 12672.0f && x.back() == 14079.0f;
-    for (int i = 128; i < 128 * 6; ++i) ok = ok && x[i] == 0.0f;
-    CHECK(ok, "丢掉的 5 块补零，前后时刻不错位");
+    CHECK(x.size() == 128 * 5 && x.front() == 13440.0f && x.back() == 14079.0f, "丢块之后从头攒，不补零也不硬拼（%zu 点）", x.size());
+    CHECK(st.wide_trace(ch, 500, 12800).empty(), "断点之前的时刻返回空，时频图上留白");
     block(128 * 110, 0);
     x = st.wide_trace(ch, 500);
     CHECK(ch == 0 && x.size() == 128, "换关注通道后从头攒，不混进上一道的波形");
@@ -249,4 +269,112 @@ void t_wide_and_layout() {
     }
     CHECK(inside && apart, "按端口分板：每道落在自己端口的板里，互不重叠");
     CHECK(port_layout({}).pos.empty(), "没有通道时不出错");
+}
+
+// 复核时找出来的几处：重启、重新累计、分箱、断点、统计口径。
+void t_review_cases() {
+    std::printf("断点与口径\n");
+    {   // 左右两张图共用一套分格：窗口两头取整格，触发时刻落在格线上
+        StateStore st(1);
+        ResponseConfig cfg;
+        cfg.line = 0;
+        int bad = 0, combos = 0;
+        for (auto win : {std::make_pair(20.0, 50.0), std::make_pair(50.0, 200.0), std::make_pair(100.0, 500.0), std::make_pair(500.0, 2000.0)})
+            for (double bin : {1.0, 2.0, 5.0, 10.0, 20.0}) {
+                cfg.pre_ms = win.first; cfg.post_ms = win.second; cfg.bin_ms = bin;
+                StateStore one(1);
+                one.set_response(cfg);
+                Feeder f{one, 1};
+                f.din = [](int64_t t) { return uint16_t(t >= 60000 && t < 60030 ? 1 : 0); };
+                for (int64_t dt : {int64_t(-cfg.pre_bins() * bin * 30) - 1, int64_t(-cfg.pre_bins() * bin * 30), int64_t(-1), int64_t(0), int64_t(cfg.post_bins() * bin * 30) - 1, int64_t(cfg.post_bins() * bin * 30)})
+                    f.spikes.push_back({60000 + dt, 0});
+                std::sort(f.spikes.begin(), f.spikes.end());
+                f.run(60000 + 30 * 2100);
+                const auto r = one.response();
+                std::vector<int64_t> t;
+                for (const auto& m : one.channel_history(0)) t.push_back(m.t);
+                const auto ps = peri_stimulus(t, r.trials, kFs, cfg.pre_bins(), cfg.post_bins(), bin);
+                uint32_t left = 0;
+                bool same = r.trials.size() == 1 && ps.counts.size() == r.counts.size();
+                for (size_t i = 0; same && i < r.counts.size(); ++i) { same = r.counts[i] == uint32_t(ps.counts[i]); left += r.counts[i]; }
+                // 窗口内 4 个：两头各一个在外面；零点前后各归各的格
+                same = same && left == 4 && r.counts[cfg.pre_bins() - 1] >= 1 && r.counts[cfg.pre_bins()] >= 1;
+                bad += !same;
+                ++combos;
+            }
+        CHECK(bad == 0, "%d 种时间窗与格宽，全通道图和单通道图逐格一致（不一致 %d 种）", combos, bad);
+    }
+    {   // 停采再开，上一轮的触发不能限制新一轮的第一个
+        StateStore st(1);
+        ResponseConfig cfg;
+        cfg.line = 0;
+        cfg.min_gap_ms = 500;
+        st.set_response(cfg);
+        Feeder f{st, 1};
+        f.din = [](int64_t t) { return uint16_t(t >= 30000 && t < 30030 ? 1 : 0); };
+        f.run(38000);
+        f.t = 0;
+        f.din = [](int64_t t) { return uint16_t(t >= 3000 && t < 3030 ? 1 : 0); };
+        f.run(20000);
+        const auto r = st.response();
+        CHECK(r.trials.size() == 2 && r.skipped == 0, "两轮采集各一次触发都算进来（%zu 次，跳过 %d）", r.trials.size(), r.skipped);
+        st.restart_response();
+        cfg.bin_ms = 5;
+        st.set_response(cfg);
+        st.work_response(1000);
+        CHECK(st.response().trials.empty(), "点过「重新累计」后改格宽，清掉的触发不会回来");
+    }
+    {   // 丢块之后，波形不错位；跨段的两次放电不算一对；没有数据和没有放电分得开
+        StateStore st(1);
+        auto feed = [&](int64_t t, float mark) {
+            sorter::WaveformBlock b;
+            b.num_channels = 1; b.block_len = 128; b.timestamp_start = t; b.channel_indices = {0};
+            b.samples_uv.assign(128, mark);
+            st.record_block(b);
+        };
+        auto spike = [&](int64_t t) {
+            sorter::SpikeSnippet s;
+            s.timestamp = t; s.unit_id = 1; s.waveform_uv.assign(60, 0.0f); s.waveform_uv[20] = -80.0f;
+            st.record_snippets({s}, 128);
+        };
+        feed(0, 1.0f); spike(100);
+        feed(256, 2.0f); spike(300);
+        const auto d = st.scope(0, 15000);
+        CHECK(d.trace.size() == 128 && d.trace.front() == 2.0f && d.marks.size() == 1 && d.marks[0].t == 300, "丢块后波形只画断点之后的一段（%zu 点）", d.trace.size());
+        std::vector<int64_t> t;
+        for (const auto& m : st.channel_history(0)) t.push_back(apart(m, kFs));
+        int pairs = 0;
+        for (int v : correlogram(t, t, kFs, 50, 1, true)) pairs += v;
+        CHECK(pairs == 0 && st.unit_summaries(0)[0].isi_pairs == 0, "跨断点的两次放电不配对（自相关 %d 对）", pairs);
+        // 静默 1 秒，再缺 1 秒
+        int64_t at = 384;
+        for (; at < 45000; at += 128) { feed(at, 0); st.record_snippets({}, 128); }
+        at += 128 * 300;
+        for (const int64_t stop = at + 45000; at < stop; at += 128) { feed(at, 0); st.record_snippets({}, 128); }
+        int silent = 0, missing = 0;
+        for (float v : st.rate_history(7)) { silent += v == 0.0f; missing += v < 0; }
+        CHECK(silent >= 3 && missing >= 2, "发放率历史里静默写 0（%d 格），缺数据标没有（%d 格）", silent, missing);
+        // 清除数据后不能再取到旧的宽带波形
+        sorter::WaveformBlock b;
+        b.num_channels = 1; b.block_len = 128; b.timestamp_start = at; b.channel_indices = {0}; b.samples_uv.assign(128, 0); b.wide_channel = 0; b.wide_uv.assign(128, 3.0f);
+        st.record_block(b);
+        int ch = -1;
+        const size_t before = st.wide_trace(ch, 1000).size();
+        st.clear();
+        CHECK(before == 128 && st.wide_trace(ch, 1000).empty(), "清除数据后宽带波形也清空");
+    }
+    {   // 统一的数字：一次取齐，短时间内各处拿到同一份
+        StateStore st(2);
+        const auto a = st.numbers(), b = st.numbers();
+        CHECK(a == b && a->version == 1 && a->live.ch.size() == 2, "同一时刻各页面拿到的是同一份数字");
+        st.clear();
+        CHECK(st.numbers() != a && st.numbers()->stats.segment == 2, "清除数据后立即换成新的一份");
+    }
+    {   // 构型表的可选列
+        ChannelMap m;
+        std::string err;
+        CHECK(m.parse("原生通道名,x,y,深度,丝\nA-000,0,0,100,1\nA-001,0,0,300,1\n", err) && m.deep() && m.find("A-001")->z == 300 && m.find("A-001")->shank == "1", "带深度和丝号的构型表能读");
+        CHECK(!m.parse("原生通道名,x,y,z\nA-000,0,0,\n", err) && m.deep(), "深度空着就整表拒绝：%s", err.c_str());
+        CHECK(m.parse("原生通道名,x,y\nA-000,0,0\n", err) && !m.deep(), "没有深度列的旧表照常用");
+    }
 }

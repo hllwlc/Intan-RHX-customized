@@ -34,6 +34,9 @@ public:
     void stop();
     // 清除数据：重置分选器内部状态 + 状态仓 + 重启预热 + 清零丢块计数。
     void reset_data();
+    // 头台重新扫描后换通道表。layout 是新表的版本号，积压里更早版本的数据块直接丢掉，不会记到新通道名下。
+    void change_layout(int layout, std::vector<std::string> names, double sample_rate);
+    void accept_layout(int layout) { layout_ = layout; }
     bool running() const { return running_; }
     std::string status() const { return status_; }
     void set_threshold(float uv) { threshold_ = uv; }
@@ -66,6 +69,8 @@ private:
     std::shared_ptr<StateStore> state_;
     std::unique_ptr<BlockSource> source_;
     std::unique_ptr<sorter::OnlineSorter> sorter_;
+    std::mutex block_mtx_;  // 处理一个数据块期间一直持有；换通道表要等它
+    std::atomic<int> layout_{-1};
     mutable std::mutex sorter_mtx_;
     sorter::ClusterMethod method_ = sorter::ClusterMethod::Gmm;
     int max_units_ = 4;

@@ -22,6 +22,8 @@ public:
     void set_by_unit(bool on);
     void set_trigger(int line, bool rising);  // 叠加触发时刻；line < 0 不画
     void set_selected(int ch) { selected_ = ch; update(); }
+    void add_record_mark(int64_t t) { records_.push_back(t); }  // 自动录在这一刻触发
+    void clear_record_marks() { records_.clear(); }
     void refresh();
     double window() const { return seconds_; }
 
@@ -56,7 +58,7 @@ private:
     int trig_line_ = -1;
     bool trig_rising_ = true;
     int selected_ = -1;
-    std::vector<int64_t> triggers_;
+    std::vector<int64_t> triggers_, records_;
     std::vector<std::string> names_;
     std::vector<char> bad_;
     std::vector<uint32_t> pop_;

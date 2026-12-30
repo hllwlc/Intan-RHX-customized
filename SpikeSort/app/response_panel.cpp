@@ -11,6 +11,7 @@
 #include <QVBoxLayout>
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <numeric>
 
 #include "analysis.h"
@@ -26,13 +27,14 @@ ResponseMap::ResponseMap(QWidget* parent) : QWidget(parent) {
     setMouseTracking(true);
 }
 
-QRectF ResponseMap::area() const { return QRectF(52, 10, width() - 52 - 78, height() - 10 - 36); }
+QRectF ResponseMap::area() const { return QRectF(52, 10, width() - 52 - 92, height() - 10 - 36); }
 
-void ResponseMap::set_data(ResponseResult r, std::vector<std::string> names, std::vector<char> bad, double mask_ms, bool sort_by_peak) {
+void ResponseMap::set_data(ResponseResult r, std::vector<std::string> names, std::vector<char> bad, double mask_ms, bool sort_by_peak, bool both_ways) {
     r_ = std::move(r);
     names_ = std::move(names);
     bad_ = std::move(bad);
     mask_ms_ = mask_ms;
+    both_ = both_ways;
     const int B = r_.bins, C = std::min<int>(r_.channels, static_cast<int>(names_.size()));
     order_.resize(C);
     std::iota(order_.begin(), order_.end(), 0);
@@ -40,7 +42,7 @@ void ResponseMap::set_data(ResponseResult r, std::vector<std::string> names, std
     max_ = 5.0f;
     if (B > 0 && !r_.trials.empty()) {
         const double per_hz = 1000.0 / (r_.cfg.bin_ms * r_.trials.size());
-        const int zero = static_cast<int>(std::lround(r_.cfg.pre_ms / r_.cfg.bin_ms));
+        const int zero = r_.cfg.pre_bins();
         std::vector<float> peak(C, 0.0f), best;
         for (int c = 0; c < C; ++c) {
             const uint32_t* q = &r_.counts[static_cast<size_t>(c) * B];
@@ -50,7 +52,7 @@ void ResponseMap::set_data(ResponseResult r, std::vector<std::string> names, std
             for (int b = 0; b < B; ++b) {
                 const float v = static_cast<float>((q[b] - base) * per_hz);
                 value_[static_cast<size_t>(c) * B + b] = v;
-                if (b >= zero && (b - zero) * r_.cfg.bin_ms >= mask_ms_ && !bad_[c]) peak[c] = std::max(peak[c], v);
+                if (b >= zero && (b - zero) * r_.cfg.bin_ms >= mask_ms_ && !bad_[c]) peak[c] = std::max(peak[c], both_ ? std::fabs(v) : v);
             }
         }
         best = peak;
@@ -64,6 +66,8 @@ void ResponseMap::set_data(ResponseResult r, std::vector<std::string> names, std
 int ResponseMap::channel_at(double y) const {
     const QRectF a = area();
     if (order_.empty() || y < a.top() || y >= a.bottom()) return -1;
+    const auto line = static_cast<size_t>(y - a.top());
+    if (line < row_channel_.size() && row_channel_[line] >= 0) return row_channel_[line];
     return order_[std::min<size_t>(order_.size() - 1, static_cast<size_t>((y - a.top()) / a.height() * order_.size()))];
 }
 
@@ -77,27 +81,39 @@ void ResponseMap::paintEvent(QPaintEvent*) {
                                                     : QStringLiteral("DIN-%1 还没有凑齐一次完整的触发窗口").arg(r_.cfg.line + 1));
         return;
     }
-    // 图像按屏幕像素生成：一行不足一像素时取这几道里的最大值，不漏掉强响应。
+    // 图像按屏幕像素生成：一个像素盖住几道、几格时取其中变化最大的，窄响应和单道响应都不会漏掉。
     const int w = std::max(1, static_cast<int>(a.width())), h = std::max(1, static_cast<int>(a.height()));
     QImage img(w, h, QImage::Format_RGB32);
-    std::vector<float> line(B);
+    std::vector<float> line(w);
+    auto stronger = [&](float x, float y) { return both_ ? std::fabs(x) > std::fabs(y) : x > y; };
+    row_channel_.assign(h, -1);
     for (int y = 0; y < h; ++y) {
         const int r0 = static_cast<int>(static_cast<int64_t>(y) * C / h), r1 = std::max(r0 + 1, static_cast<int>(static_cast<int64_t>(y + 1) * C / h));
-        std::fill(line.begin(), line.end(), -1e9f);
-        bool bad = true;
+        std::fill(line.begin(), line.end(), both_ ? 0.0f : -1e9f);
+        float top = -1.0f;
         for (int r = r0; r < std::min(r1, C); ++r) {
             const int c = order_[r];
+            if (row_channel_[y] < 0) row_channel_[y] = c;
             if (bad_[c]) continue;
-            bad = false;
-            for (int b = 0; b < B; ++b) line[b] = std::max(line[b], value_[static_cast<size_t>(c) * B + b]);
+            const float* v = &value_[static_cast<size_t>(c) * B];
+            float own = 0.0f;
+            for (int x = 0; x < w; ++x) {
+                const int b0 = static_cast<int>(static_cast<int64_t>(x) * B / w), b1 = std::max(b0 + 1, static_cast<int>(static_cast<int64_t>(x + 1) * B / w));
+                for (int b = b0; b < std::min(b1, B); ++b) {
+                    if (stronger(v[b], line[x])) line[x] = v[b];
+                    own = std::max(own, std::fabs(v[b]));
+                }
+            }
+            if (own > top) { top = own; row_channel_[y] = c; }  // 提示和点选认这一行里最强的那道
         }
+        const bool bad = top < 0;
         auto* px = reinterpret_cast<QRgb*>(img.scanLine(y));
         for (int x = 0; x < w; ++x)
-            px[x] = bad ? qRgb(38, 44, 52) : theme::heat_color(std::max(0.0f, line[static_cast<size_t>(static_cast<int64_t>(x) * B / w)]) / max_).rgb();
+            px[x] = bad ? qRgb(38, 44, 52) : both_ ? theme::diverging_color(line[x] / max_).rgb() : theme::heat_color(std::max(0.0f, line[x]) / max_).rgb();
     }
     p.drawImage(a.topLeft(), img);
-    const double total = r_.cfg.pre_ms + r_.cfg.post_ms;
-    auto xof = [&](double ms) { return a.left() + a.width() * (ms + r_.cfg.pre_ms) / total; };
+    const double from = r_.cfg.from_ms(), total = r_.cfg.to_ms() - from;
+    auto xof = [&](double ms) { return a.left() + a.width() * (ms - from) / total; };
     if (mask_ms_ > 0) {
         p.setPen(Qt::NoPen);
         p.fillRect(QRectF(QPointF(xof(0), a.top()), QPointF(xof(mask_ms_), a.bottom())), QColor(20, 26, 34, 215));
@@ -111,18 +127,13 @@ void ResponseMap::paintEvent(QPaintEvent*) {
     const double row = a.height() / C;
     const bool sorted = !std::is_sorted(order_.begin(), order_.end());
     if (sorted) {
-        const int step = std::max(1, static_cast<int>(std::ceil(14.0 / row)));
-        if (step == 1) for (int i = 0; i < C; ++i)
+        const int step = std::max(1, static_cast<int>(std::ceil(14.0 / row)));  // 放不下就隔几行标一个，标的都是真实通道名
+        for (int i = 0; i < C; i += step)
             p.drawText(QRectF(0, a.top() + i * row + (row - 13) / 2, 46, 13), Qt::AlignRight | Qt::AlignVCenter, QString::fromStdString(names_[order_[i]]));
-        else {  // 排过序又放不下：上强下弱，具体哪一道看提示或点选
-            p.drawText(QRectF(0, a.top(), 46, 14), Qt::AlignRight, QStringLiteral("最强"));
-            p.drawText(QRectF(0, a.bottom() - 14, 46, 14), Qt::AlignRight, QStringLiteral("最弱"));
-        }
     } else hud::channel_axis(p, a, names_, 0, C);
-    for (int k = 0; k <= 5; ++k) {
-        const double ms = -r_.cfg.pre_ms + total * k / 5;
-        p.drawText(QRectF(xof(ms) - 30, a.bottom() + 3, 60, 14), Qt::AlignHCenter, QString::number(ms, 'f', 0).replace('-', QChar(0x2212)));
-    }
+    const double tick = hud::nice_step(total, 5);
+    for (double ms = std::ceil(from / tick) * tick; ms <= r_.cfg.to_ms() + 1e-6; ms += tick)  // 刻度一定经过 0
+        p.drawText(QRectF(xof(ms) - 30, a.bottom() + 3, 60, 14), Qt::AlignHCenter, QString::number(std::lround(ms)).replace('-', QChar(0x2212)));
     p.setFont(theme::font(10));
     p.drawText(QRectF(a.left(), a.bottom() + 17, a.width(), 14), Qt::AlignHCenter, QStringLiteral("相对触发的时间 ms"));
     for (int i = 0; i < C; ++i) {
@@ -134,15 +145,18 @@ void ResponseMap::paintEvent(QPaintEvent*) {
         p.setBrush(QColor(theme::ACCENT_PRIMARY));
         p.drawPolygon(QPolygonF{{a.right() + 2, r.center().y()}, {a.right() + 9, r.center().y() - 4}, {a.right() + 9, r.center().y() + 4}});
     }
-    const QRectF bar(width() - 60, a.top() + 18, 11, std::max(40.0, a.height() * 0.6));
-    for (int i = 0; i < static_cast<int>(bar.height()); ++i)
-        p.fillRect(QRectF(bar.left(), bar.bottom() - i - 1, bar.width(), 1.3), theme::heat_color(i / static_cast<float>(bar.height())));
+    const QRectF bar(width() - 58, a.top() + 20, 11, std::max(40.0, a.height() * 0.6));
+    for (int i = 0; i < static_cast<int>(bar.height()); ++i) {
+        const float q = i / static_cast<float>(bar.height());
+        p.fillRect(QRectF(bar.left(), bar.bottom() - i - 1, bar.width(), 1.3), both_ ? theme::diverging_color(2 * q - 1) : theme::heat_color(q));
+    }
     p.setPen(QColor(theme::PLOT_MUTED));
     p.setFont(theme::num_font(10, false));
     p.drawText(QRectF(bar.right() + 3, bar.top() - 6, 46, 14), Qt::AlignLeft, QStringLiteral("+%1").arg(max_, 0, 'f', 0));
-    p.drawText(QRectF(bar.right() + 3, bar.bottom() - 9, 46, 14), Qt::AlignLeft, QStringLiteral("0"));
+    if (both_) p.drawText(QRectF(bar.right() + 3, bar.center().y() - 7, 46, 14), Qt::AlignLeft, QStringLiteral("0"));
+    p.drawText(QRectF(bar.right() + 3, bar.bottom() - 9, 46, 14), Qt::AlignLeft, both_ ? QStringLiteral("−%1").arg(max_, 0, 'f', 0) : QStringLiteral("0"));
     p.setFont(theme::font(10));
-    p.drawText(QRectF(bar.left() - 14, bar.top() - 22, 74, 14), Qt::AlignLeft, QStringLiteral("比基线多 Hz"));
+    p.drawText(QRectF(bar.left() - 18, bar.top() - 24, 76, 14), Qt::AlignLeft, both_ ? QStringLiteral("比基线 ± Hz") : QStringLiteral("比基线多 Hz"));
 }
 
 void ResponseMap::mousePressEvent(QMouseEvent* e) { const int c = channel_at(e->position().y()); if (c >= 0) emit channelSelected(c); }
@@ -252,6 +266,10 @@ ResponsePanel::ResponsePanel(std::shared_ptr<StateStore> state, QWidget* parent)
     sort_ = new QPushButton(QStringLiteral("按响应强弱排"), map_card_);
     sort_->setCheckable(true);
     map_card_->header()->addWidget(sort_);
+    both_ = new QPushButton(QStringLiteral("也看减弱"), map_card_);
+    both_->setCheckable(true);
+    both_->setToolTip(QStringLiteral("低于触发前水平的用蓝色画，用来看刺激之后放电被压下去的通道"));
+    map_card_->header()->addWidget(both_);
     map_ = new ResponseMap(map_card_);
     map_card_->body()->addWidget(map_, 1);
     columns->addWidget(map_card_, 54);
@@ -276,11 +294,14 @@ ResponsePanel::ResponsePanel(std::shared_ptr<StateStore> state, QWidget* parent)
     columns->addLayout(right, 46);
     root->addLayout(columns, 1);
 
-    connect(line_, QOverload<int>::of(&QComboBox::activated), this, [this] { auto_line_ = false; apply(); });
+    connect(line_, QOverload<int>::of(&QComboBox::activated), this, [this] {
+        wanted_line_ = line_->currentData().toInt();  // 亲手选的线记下来：清数据后重新出现时自动选回
+        apply();
+    });
     for (QComboBox* c : {edge_, window_, bin_}) connect(c, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] { apply(); });
     connect(gap_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this] { apply(); });
     connect(mask_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this] { timer_.invalidate(); });
-    connect(sort_, &QPushButton::toggled, this, [this] { timer_.invalidate(); });
+    for (QPushButton* b : {sort_, both_}) connect(b, &QPushButton::toggled, this, [this] { timer_.invalidate(); });
     connect(unit_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] { timer_.invalidate(); });
     connect(again, &QPushButton::clicked, this, [this] { state_->restart_response(); timer_.invalidate(); });
     connect(map_, &ResponseMap::channelSelected, this, &ResponsePanel::channelSelected);
@@ -298,11 +319,13 @@ void ResponsePanel::apply() {
     c.post_ms = window_->currentData().toPointF().y();
     c.bin_ms = bin_->currentData().toDouble();
     c.min_gap_ms = gap_->value();
-    if (c == cfg_) return;
-    cfg_ = c;
-    state_->set_response(c);
-    emit triggerChanged(c.line, c.rising);
-    timer_.invalidate();
+    if (!(c == state_->response_config())) {  // 和状态仓里真正在用的比：冻结、恢复、清数据之后都不会对不上
+        state_->set_response(c);
+        timer_.invalidate();
+    }
+    if (c.line != shown_line_ || c.rising != shown_rising_) emit triggerChanged(c.line, c.rising);
+    shown_line_ = c.line;
+    shown_rising_ = c.rising;
 }
 
 void ResponsePanel::update_lines() {
@@ -315,7 +338,7 @@ void ResponsePanel::update_lines() {
         lines_ = ids;
         line_->clear();
         for (int id : ids) line_->addItem(QString(), id);
-        const int at = line_->findData(keep);
+        const int want = line_->findData(wanted_line_), at = want >= 0 ? want : line_->findData(keep);
         line_->setCurrentIndex(at >= 0 ? at : ids.empty() ? -1 : 0);
     }
     for (size_t i = 0; i < lines.size(); ++i) {
@@ -328,12 +351,11 @@ void ResponsePanel::update_lines() {
 }
 
 void ResponsePanel::refresh() {
+    state_->work_response(6.0);
     if (timer_.isValid() && timer_.elapsed() < 400) return;
     timer_.restart();
-    if (!state_->frozen()) {
-        update_lines();
-        if (auto_line_ || cfg_.line < 0) apply();
-    }
+    if (!state_->frozen()) update_lines();
+    apply();
     ResponseResult r = state_->response();
     const double mask = mask_->value(), fs = state_->sample_rate();
     const auto marks = state_->channel_history(channel_);
@@ -358,7 +380,7 @@ void ResponsePanel::refresh() {
     // 每道只留最近 4096 个峰；更早的触发没有完整的峰，不拿来画，免得看着像「没有响应」。
     std::vector<int64_t> trig = r.trials;
     if (marks.size() >= 4096) {
-        const int64_t from = marks.front().t + static_cast<int64_t>(r.cfg.pre_ms * fs / 1000);
+        const int64_t from = marks.front().t + static_cast<int64_t>(-r.cfg.from_ms() * fs / 1000);
         trig.erase(trig.begin(), std::lower_bound(trig.begin(), trig.end(), from));
     }
     const size_t kShow = 200;
@@ -369,20 +391,20 @@ void ResponsePanel::refresh() {
     std::sort(times.begin(), times.end());
     for (const auto& m : marks) {
         if (uid >= 0 && m.uid != uid) continue;
-        auto it = std::lower_bound(recent.begin(), recent.end(), m.t - static_cast<int64_t>(r.cfg.post_ms * fs / 1000));
+        auto it = std::lower_bound(recent.begin(), recent.end(), m.t - static_cast<int64_t>(r.cfg.to_ms() * fs / 1000));
         for (; it != recent.end(); ++it) {
             const double ms = (m.t - *it) * 1000.0 / fs;
-            if (ms < -r.cfg.pre_ms) break;
-            if (ms < r.cfg.post_ms) dots.push_back({static_cast<float>(ms), static_cast<int>(it - recent.begin()), m.uid});
+            if (ms < r.cfg.from_ms()) break;
+            if (ms < r.cfg.to_ms()) dots.push_back({static_cast<float>(ms), static_cast<int>(it - recent.begin()), m.uid});
         }
     }
-    trials_->set_data(std::move(dots), static_cast<int>(recent.size()), r.cfg.pre_ms, r.cfg.post_ms, mask);
+    trials_->set_data(std::move(dots), static_cast<int>(recent.size()), -r.cfg.from_ms(), r.cfg.to_ms(), mask);
     trial_card_->set_title(QStringLiteral("%1 逐次点阵").arg(name));
     trial_card_->set_note(trig.size() > kShow ? QStringLiteral("每行一次触发，只画最近 %1 次").arg(kShow) : QStringLiteral("每行一次触发，新的在下面"));
 
     HistPlot::Data d;
-    d.x0 = -r.cfg.pre_ms;
-    d.x1 = r.cfg.post_ms;
+    d.x0 = r.cfg.from_ms();
+    d.x1 = r.cfg.to_ms();
     d.mark_x = 0;
     d.shade_x1 = mask;
     d.y_unit = "Hz";
@@ -390,29 +412,41 @@ void ResponsePanel::refresh() {
     d.color = uid > 0 ? theme::unit_color(uid) : QColor(theme::ACCENT_PRIMARY);
     d.empty_text = r.cfg.line < 0 ? QStringLiteral("等待数字输入触发") : QStringLiteral("窗口里还没有放电");
     psth_card_->set_title(QStringLiteral("%1 刺激前后发放率").arg(name));
-    QString text = QStringLiteral("触发不到 5 次，先不下结论");
-    if (r.cfg.line < 0) text = QStringLiteral("还没有触发");
+    QString text = r.cfg.line < 0 ? QStringLiteral("还没有触发") : QStringLiteral("还没有完整的触发");
     if (!trig.empty()) {
-        const PeriStimulus ps = peri_stimulus(times, trig, fs, r.cfg.pre_ms, r.cfg.post_ms, r.cfg.bin_ms);
+        const int pre = r.cfg.pre_bins(), post = r.cfg.post_bins();
+        const PeriStimulus ps = peri_stimulus(times, trig, fs, pre, post, r.cfg.bin_ms);
         const double per_hz = 1000.0 / (r.cfg.bin_ms * trig.size());
         for (int c : ps.counts) d.y.push_back(static_cast<float>(c * per_hz));
+        int64_t closest = INT64_MAX;
+        for (size_t i = 1; i < trig.size(); ++i) closest = std::min(closest, trig[i] - trig[i - 1]);
+        const double spacing = trig.size() < 2 ? 1e9 : closest * 1000.0 / fs;
         const std::vector<uint32_t> cnt(ps.counts.begin(), ps.counts.end());
-        const ResponseSummary s = summarize_response(cnt.data(), static_cast<int>(cnt.size()), static_cast<int>(trig.size()), r.cfg.pre_ms, r.cfg.bin_ms, mask);
-        if (s.valid) {
+        const ResponseSummary s = summarize_response(cnt.data(), static_cast<int>(cnt.size()), static_cast<int>(trig.size()), pre, r.cfg.bin_ms, mask, spacing);
+        const bool silent = std::all_of(cnt.begin(), cnt.end(), [](uint32_t c) { return c == 0; });
+        using Issue = ResponseSummary::Issue;
+        if (silent) text = QStringLiteral("窗口里还没有放电，已有 %1 次触发").arg(trig.size());
+        else if (s.issue == Issue::FewTrials) text = QStringLiteral("只有 %1 次触发，不到 5 次先不下结论").arg(trig.size());
+        else if (s.issue == Issue::FewBaseline) text = QStringLiteral("触发前只有 %1 格，不到 5 格算不准基线。请把每格调小或把时间窗调长").arg(pre);
+        else if (s.issue == Issue::AllMasked) text = QStringLiteral("遮挡把触发后的时间全盖住了，请调短遮挡");
+        else if (s.issue == Issue::TooDense) text = QStringLiteral("触发间隔最短 %1 ms，比一格还短，同一次放电会重复计数，先不下结论。请把最短间隔调大").arg(spacing, 0, 'f', 1);
+        if (!silent && s.valid) {
             d.level = s.baseline_hz;
             text = s.chance < 0.01f
-                ? QStringLiteral("有响应：触发后 %1 ms 最高，%2 Hz；触发前平均 %3 Hz。%4 次触发，随机放电碰巧这么高的可能不到 1%")
+                ? QStringLiteral("有响应：触发后 %1 ms 最高，%2 Hz；触发前平均 %3 Hz。%4 次触发，按随机放电估算，碰巧这么高的可能不到 1%")
                       .arg(s.peak_ms, 0, 'f', 1).arg(s.peak_hz, 0, 'f', 1).arg(s.baseline_hz, 0, 'f', 1).arg(trig.size())
                 : QStringLiteral("还看不出响应：最高一格 %1 Hz（触发后 %2 ms），触发前平均 %3 Hz，随机放电也可能这么高。已有 %4 次触发")
                       .arg(s.peak_hz, 0, 'f', 1).arg(s.peak_ms, 0, 'f', 1).arg(s.baseline_hz, 0, 'f', 1).arg(trig.size());
+            if (spacing < r.cfg.to_ms() - r.cfg.from_ms()) text += QStringLiteral("。触发比时间窗密，基线里混有上一次触发之后的放电");
         }
     }
     psth_->set_data(std::move(d));
     verdict_->setText(text);
     status_->setText(r.cfg.line < 0 ? QString()
+                     : r.backlog > 0 ? QStringLiteral("正在用已有数据回算，还剩 %1 次触发…").arg(r.backlog)
                      : QStringLiteral("已累计 %1 次%2").arg(r.trials.size())
                            .arg(r.skipped > 0 ? QStringLiteral("，另有 %1 次因为数据不完整没计入").arg(r.skipped) : QString()));
-    map_->set_data(std::move(r), state_->channel_names(), state_->bad_channels(), mask, sort_->isChecked());
+    map_->set_data(std::move(r), state_->channel_names(), state_->bad_channels(), mask, sort_->isChecked(), both_->isChecked());
 }
 
 }  // namespace app

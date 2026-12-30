@@ -12,6 +12,7 @@
 #include <set>
 #include <sstream>
 
+#include "sorter/model_fit.h"
 #include "channel_map.h"
 #include "clock_unwrap.h"
 #include "worker.h"
@@ -339,6 +340,32 @@ static void t_artifact() {
         for (auto v : a) leaked += v % 100 < 8 || v % 100 == 13;
         lost += std::none_of(a.begin(), a.end(), [](int64_t v) { return v % 100 == 12; });
     }
+    // 伪迹之前 25 点有一个独立峰：余波只能往后剔，不能把前面的峰也带走；分块和整段一致。
+    int gone = 0, uneven = 0, back = 0;
+    for (int phase = 0; phase < 128; ++phase)
+        for (int on = 0; on < 2; ++on) {
+            const int C2 = 8;
+            DetectorParams q = p; q.reject_coincident = on == 1;
+            StreamingDetector split(q), whole(q);
+            std::vector<float> th(C2, -50);
+            auto all = quiet(0, C2, 128 * 6);
+            auto dip = [&](int c, int cross, int peak, float v) { for (int i = cross; i <= peak; ++i) all.row(c)[128 * 2 + phase + i] = -51.0f + (v + 51.0f) * (i - cross) / std::max(1, peak - cross); };
+            dip(0, 59, 59, -200);
+            for (int c = 2; c < 8; ++c) dip(c, 75, 84, -200);
+            dip(1, 77, 78, -120);
+            std::vector<int64_t> a, b, order;
+            for (int k = 0; k < 6; ++k) {
+                auto x = quiet(k * 128, C2);
+                for (int c = 0; c < C2; ++c) std::copy(all.row(c) + k * 128, all.row(c) + (k + 1) * 128, x.row(c));
+                for (auto& s : split.process_block(x, th)) { a.push_back(s.timestamp * 100 + s.channel_index); order.push_back(s.timestamp); }
+            }
+            for (auto& s : whole.process_block(all, th)) b.push_back(s.timestamp * 100 + s.channel_index);
+            back += !std::is_sorted(order.begin(), order.end());
+            std::sort(a.begin(), a.end()); std::sort(b.begin(), b.end());
+            uneven += a != b;
+            gone += std::none_of(a.begin(), a.end(), [](int64_t v) { return v % 100 == 0; });
+        }
+    CHECK(gone == 0 && uneven == 0 && back == 0, "伪迹前的独立峰：误删 %d 次；与整段不同 %d 次；输出时间倒退 %d 次（剔除开、关各 128 种相位）", gone, uneven, back);
     CHECK(leaked == 0 && lost == 0 && differ == 0, "128 种块内相位：漏剔 %d 个、误删单道大峰 %d 次、与整段结果不同 %d 次", leaked, lost, differ);
 }
 
@@ -390,6 +417,31 @@ static void t_stim() {
     CHECK(kept == 1, "重新开始采集后单道放电照常检出（%d 个）", kept);
 }
 
+// 单元对号与被剪掉的小组：直接喂构造好的波形。
+static void t_model() {
+    std::printf("重新建模时的单元编号\n");
+    const int W = 60;
+    std::mt19937 rng(4);
+    std::normal_distribution<float> g(0, 4.0f);
+    auto shape = [](int i) { return std::exp(-0.5 * std::pow((i - 20) / 3.0, 2)); };
+    auto make = [&](std::vector<std::pair<float, int>> parts) {
+        std::vector<float> x;
+        for (auto& p : parts) for (int n = 0; n < p.second; ++n) for (int i = 0; i < W; ++i) x.push_back(static_cast<float>(p.first * shape(i)) + g(rng));
+        return x;
+    };
+    auto center = [&](float amp) { std::vector<float> v(W); for (int i = 0; i < W; ++i) v[i] = static_cast<float>(amp * shape(i)); return v; };
+    auto uid_of = [&](const FitResult& r, float amp) { int best = -1; float d = 1e9f; for (auto& c : r.unit_centers) if (std::fabs(c.second[20] - amp) < d) { d = std::fabs(c.second[20] - amp); best = c.first; } return best; };
+    const std::vector<UnitCenter> prev = {{1, center(-175)}, {2, center(-100)}};
+    const auto grown = fit_model(make({{-240, 256}, {-140, 256}}), 512, W, ClusterMethod::Kmeans, 2, prev, 3);
+    CHECK(uid_of(grown, -240) == 1 && uid_of(grown, -140) == 2, "两个单元一起变大，编号仍是 U1、U2（得到 U%d、U%d）", uid_of(grown, -240), uid_of(grown, -140));
+    const auto swapped = fit_model(make({{-100, 256}, {-55, 256}}), 512, W, ClusterMethod::Kmeans, 2, prev, 3);
+    CHECK(uid_of(swapped, -100) == 2, "大的消失、来了个更小的：没变的那个仍是 U2（得到 U%d）", uid_of(swapped, -100));
+    const auto rare = fit_model(make({{-100, 253}, {-180, 254}, {-400, 5}}), 512, W, ClusterMethod::Bayes, 4, {}, 1);
+    float worst = 0;
+    for (auto& c : rare.unit_centers) worst = std::max(worst, std::min(std::fabs(c.second[20] + 100), std::fabs(c.second[20] + 180)));
+    CHECK(rare.unit_centers.size() == 2 && worst < 3, "被剪掉的稀有组不混进正常模板（偏 %.1f µV）", worst);
+}
+
 static void t_trigger() {
     std::printf("放电触发\n");
     app::BurstTrigger t; t.configure({3, 3, 0.5, 1.0});
@@ -414,8 +466,10 @@ static void t_log() {
     std::vector<app::SpikeRow> rows(1000);
     for (int i = 0; i < 1000; ++i) { rows[i].timestamp = i * 30; rows[i].channel = i % 2; rows[i].unit = 1; rows[i].peak_uv = -50.f; rows[i].sigma_uv = 5.f; rows[i].threshold_uv = -22.5f; }
     log.label_segment(1, "PCA + GMM"); log.label_segment(2, "PCA + Bayesian EM");
-    for (int k = 0; k < 100; ++k) { if (k == 60) for (auto& x : rows) x.segment = 2; log.push(rows); }
+    for (int k = 0; k < 100; ++k) { if (k == 60) for (auto& x : rows) x.segment = 2; log.push(log.session(), rows, rows[0].segment, 0, 0); }
+    const int session = log.session();
     log.stop();
+    log.push(session, rows, 2, 0, 0);  // 停止之后才到的一批，整批不收
     const std::string table = path + ".sum";
     CHECK(log.write_summary(std::fopen(table.c_str(), "wb")), "汇总表写成");
     { std::ifstream t(table); std::string l; std::getline(t, l); long long total = 0; int lines = 0; bool labelled = true;
@@ -492,12 +546,11 @@ static void t_gap_summary() {
                 SpikeSnippet s; s.timestamp = i * 128 + 10 + u; s.unit_id = u; s.waveform_uv.assign(60, -50.f); sn.push_back(s);
             }
         st.record_snippets(sn, 128);
-        log.note_exposure(st.segment(), st.sorted_samples(), 128);
         for (auto& s : sn) {
             app::SpikeRow r; r.timestamp = s.timestamp; r.unit = s.unit_id; r.peak_uv = -50; r.segment = st.segment();
             r.run = st.run_index(); r.span = st.span_index(); r.exposure = st.sorted_samples(); rows.push_back(r);
         }
-        log.push(rows);
+        log.push(log.session(), rows, st.segment(), st.sorted_samples(), 128);
     }
     log.stop(); log.write_summary(std::fopen(su.c_str(), "wb"));
     const auto csv = read_csv(su); const auto ui = st.unit_summaries(0);
@@ -524,6 +577,7 @@ void t_response_store();
 void t_live_views();
 void t_spectrum();
 void t_wide_and_layout();
+void t_review_cases();
 
 // 不带参数跑全部；带组名（可多个）只跑那几组，run_tests.sh 用它并行。
 int main(int argc, char** argv) {
@@ -531,7 +585,7 @@ int main(int argc, char** argv) {
         {"lifetime", t_lifetime}, {"accuracy", t_accuracy}, {"identity", t_identity}, {"switch", t_switch}, {"rates", t_rates},
         {"grading", t_grading}, {"bad", t_bad}, {"artifact", t_artifact}, {"stim", t_stim}, {"trigger", t_trigger}, {"log", t_log},
         {"clock", t_clock}, {"summary", t_summary}, {"gap", t_gap_summary}, {"map", t_map}, {"correlograms", t_correlograms},
-        {"peri", t_peri_stimulus}, {"response", t_response_store}, {"live", t_live_views}, {"spectrum", t_spectrum}, {"wide", t_wide_and_layout},
+        {"peri", t_peri_stimulus}, {"response", t_response_store}, {"live", t_live_views}, {"spectrum", t_spectrum}, {"wide", t_wide_and_layout}, {"review", t_review_cases}, {"model", t_model},
     };
     if (argc == 2 && std::string(argv[1]) == "--list") {
         for (const auto& g : groups) std::printf("%s\n", g.first.c_str());

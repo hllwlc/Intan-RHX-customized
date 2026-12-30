@@ -71,7 +71,7 @@ private:
     QComboBox* time_combo_;
     QComboBox* size_combo_;
     QCheckBox* unit_check_;
-    QLabel* page_label_;
+    QLabel *page_label_, *legend_;
     int page_ = 0;
     QElapsedTimer timer_;
 };

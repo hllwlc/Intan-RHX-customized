@@ -3,6 +3,8 @@
 #include <chrono>
 #include <cmath>
 
+#include "analysis.h"
+
 namespace app {
 
 namespace {
@@ -33,7 +35,7 @@ const char* grade_text(UnitGrade g) {
     case UnitGrade::Insufficient: return "样本不足";
     case UnitGrade::NearThreshold: return "贴近阈值，疑似噪声";
     case UnitGrade::Provisional: return "暂定合格（放电还少）";
-    case UnitGrade::Multi: return "可能混了多个细胞";
+    case UnitGrade::Multi: return "可能混了多个来源";
     case UnitGrade::Good: return "合格";
     case UnitGrade::BadChannel: return "坏道";
     }
@@ -78,24 +80,28 @@ void StateStore::set_channels(std::vector<std::string> names, double sample_rate
     wide_ch_ = -1;
     wide_filled_ = wide_head_ = 0;
     pop_.assign(kPopBins, 0);
-    rate_hist_.assign(names.size() * kHistCols, 0);
+    rate_hist_.assign(ch_.size() * kHistCols, 0);
+    hist_cover_.assign(kHistCols, 0);
     pop_bin_ = hist_bin_ = 0;
     reset_counts_locked();
 }
 
 void StateStore::reset_counts_locked() {
+    numbers_stale_ = true;
     for (auto& c : ch_) {
         c.spikes = 0;
         c.recent.clear();
         c.detail.clear();
         c.history.clear();
-        c.last_spike = -1;
+        c.last_spike = c.last_unit_spike = -1;
         c.units.clear();
     }
     std::fill(pop_.begin(), pop_.end(), 0u);
     std::fill(rate_hist_.begin(), rate_hist_.end(), uint16_t{0});
+    std::fill(hist_cover_.begin(), hist_cover_.end(), 0);
     hist_from_ = hist_bin_;
     cover_from_ = -1;
+    resp_from_ = 0;
     reset_response_locked();
     raster_.clear();
     raster_from_ = t_end_;
@@ -115,12 +121,13 @@ void StateStore::clear() {
     std::lock_guard<std::mutex> lk(mtx_);
     reset_counts_locked();
     for (auto& c : ch_) {
-        c.head = c.filled = 0;
+        c.head = c.filled = c.solid = 0;
         c.noise = ChannelNoise{};
         c.has_threshold = false;
         c.bad = false;
     }
     edges_ = {};
+    wide_head_ = wide_filled_ = 0;
     ++segment_;
 }
 
@@ -136,8 +143,10 @@ void StateStore::record_block(const sorter::WaveformBlock& b) {
             offset_ = t_end_ - b.timestamp_start;
             ++run_;
         }
-        for (auto& c : ch_)
+        for (auto& c : ch_) {
+            c.solid = 0;
             for (auto& u : c.units) u.second.last_t = -1;  // 间隔统计不跨缺口
+        }
         have_clock_ = true;
     }
     last_raw_end_ = b.timestamp_start + b.block_len;
@@ -152,14 +161,8 @@ void StateStore::record_block(const sorter::WaveformBlock& b) {
             wide_.assign(kWideSamples, 0.0f);
             wide_end_ = t_end_ - b.block_len;
         }
-        // 丢块处补零，后面的点仍落在自己的时刻上；缺口太长就从头攒
-        const int64_t hole = t_end_ - b.block_len - wide_end_;
-        if (hole < 0 || hole >= static_cast<int64_t>(wide_.size())) wide_head_ = wide_filled_ = 0;
-        for (int64_t k = 0; wide_filled_ > 0 && k < hole; ++k) {
-            wide_[wide_head_] = 0.0f;
-            if (++wide_head_ == wide_.size()) wide_head_ = 0;
-            wide_filled_ = std::min(wide_.size(), wide_filled_ + 1);
-        }
+        // 中间断过就从头攒：补零或硬拼起来做频谱，都会冒出不存在的频率
+        if (t_end_ - b.block_len != wide_end_) wide_head_ = wide_filled_ = 0;
         wide_end_ = t_end_;
         for (float v : b.wide_uv) {
             wide_[wide_head_] = v;
@@ -177,6 +180,7 @@ void StateStore::record_block(const sorter::WaveformBlock& b) {
             if (++c.head == c.trace.size()) c.head = 0;
         }
         c.filled = std::min(c.trace.size(), c.filled + b.block_len);
+        c.solid = std::min(c.trace.size(), c.solid + b.block_len);
     }
 }
 
@@ -185,6 +189,8 @@ void StateStore::record_snippets(const std::vector<sorter::SpikeSnippet>& snips,
     sorted_samples_ += block_len;
     if (cover_from_ < 0) cover_from_ = t_end_ - block_len;
     const double pop_len = kPopBinS * fs_, hist_len = kHistBinS * fs_;
+    const auto cover_bin = static_cast<int64_t>(std::max<int64_t>(0, t_end_ - block_len / 2) / hist_len);
+    if (cover_bin <= hist_bin_ && cover_bin > hist_bin_ - kHistCols) hist_cover_[cover_bin % kHistCols] += block_len;
     sorted_.emplace_back(t_end_, block_len);
     sorted_recent_ += block_len;
     while (!sorted_.empty() && sorted_.front().first <= t_end_ - static_cast<int64_t>(kRateWindowS * fs_)) {
@@ -203,6 +209,7 @@ void StateStore::record_snippets(const std::vector<sorter::SpikeSnippet>& snips,
         while (!c.recent.empty() && c.recent.front() <= t - window) c.recent.pop_front();
 
         c.last_spike = std::max(c.last_spike, t);
+        if (s.unit_id > 0) c.last_unit_spike = std::max(c.last_unit_spike, t);
         const auto pb = static_cast<int64_t>(t / pop_len), hb = static_cast<int64_t>(t / hist_len);
         if (!c.bad && pb <= pop_bin_ && pb > pop_bin_ - kPopBins) ++pop_[pb % kPopBins];
         if (hb <= hist_bin_ && hb > hist_bin_ - kHistCols) {
@@ -211,7 +218,7 @@ void StateStore::record_snippets(const std::vector<sorter::SpikeSnippet>& snips,
         }
 
         const float trough = s.waveform_uv.empty() ? 0.0f : *std::min_element(s.waveform_uv.begin(), s.waveform_uv.end());
-        c.history.push_back({t, trough, s.unit_id});
+        c.history.push_back({t, trough, s.unit_id, span_});
         if (static_cast<int>(c.history.size()) > kMaxHistory) c.history.pop_front();
 
         auto& u = c.units[s.unit_id];
@@ -250,6 +257,7 @@ void StateStore::advance_bins_locked() {
     for (int64_t b = std::max(pop_bin_ + 1, pop_now - kPopBins + 1); b <= pop_now; ++b) pop_[b % kPopBins] = 0;
     pop_bin_ = pop_now;
     const auto hist_now = static_cast<int64_t>(t_end_ / (kHistBinS * fs_));
+    for (int64_t b = std::max(hist_bin_ + 1, hist_now - kHistCols + 1); b <= hist_now; ++b) hist_cover_[b % kHistCols] = 0;
     for (int64_t b = std::max(hist_bin_ + 1, hist_now - kHistCols + 1); b <= hist_now; ++b)
         for (size_t ch = 0; ch < ch_.size(); ++ch) rate_hist_[ch * kHistCols + b % kHistCols] = 0;
     hist_bin_ = hist_now;
@@ -274,7 +282,9 @@ void StateStore::record_digital_locked(const sorter::WaveformBlock& b, int64_t t
             q.push_back(t0 + i);
             if (static_cast<int>(q.size()) > kMaxEdges) q.pop_front();
             edges_[k].up_total += up;
-            if (k == resp_.cfg.line && up == resp_.cfg.rising) add_trigger_locked(t0 + i);
+            if (k != resp_.cfg.line || up != resp_.cfg.rising) continue;
+            if (resp_backlog_.empty()) add_trigger_locked(t0 + i);
+            else resp_backlog_.push_back(t0 + i);  // 旧触发还没回算完，排在后面，最短间隔才判得对
         }
         din_prev_ = now;
     }
@@ -282,8 +292,10 @@ void StateStore::record_digital_locked(const sorter::WaveformBlock& b, int64_t t
 
 // 数据出现断点：窗口跨过断点的触发不能用。
 void StateStore::break_coverage_locked() {
-    resp_.skipped += static_cast<int>(resp_pending_.size());
+    resp_.skipped += static_cast<int>(resp_pending_.size() + resp_backlog_.size());
     resp_pending_.clear();
+    resp_backlog_.clear();
+    resp_last_ = -1;  // 上一段的触发不能限制新一段的第一个触发
     cover_from_ = -1;
     din_valid_ = false;
 }
@@ -292,23 +304,23 @@ void StateStore::reset_response_locked() {
     resp_.trials.clear();
     resp_.skipped = 0;
     resp_pending_.clear();
+    resp_backlog_.clear();
     resp_last_ = -1;
     resp_.channels = static_cast<int>(ch_.size());
-    resp_.bins = resp_.cfg.line < 0 ? 0 : std::max(1, static_cast<int>(std::lround(
-        (resp_.cfg.pre_ms + resp_.cfg.post_ms) / resp_.cfg.bin_ms)));
+    resp_.bins = resp_.cfg.line < 0 ? 0 : resp_.cfg.pre_bins() + resp_.cfg.post_bins();
     resp_.counts.assign(static_cast<size_t>(resp_.channels) * resp_.bins, 0u);
 }
 
 void StateStore::add_trigger_locked(int64_t t) {
     if (resp_last_ >= 0 && t - resp_last_ < static_cast<int64_t>(resp_.cfg.min_gap_ms * fs_ / 1000)) return;
     resp_last_ = t;
-    const auto pre = static_cast<int64_t>(resp_.cfg.pre_ms * fs_ / 1000);
+    const auto pre = static_cast<int64_t>(-resp_.cfg.from_ms() * fs_ / 1000);
     if (cover_from_ < 0 || t - pre < std::max(cover_from_, raster_from_)) { ++resp_.skipped; return; }
     resp_pending_.push_back(t);
 }
 
 void StateStore::settle_response_locked() {
-    const auto wait = static_cast<int64_t>((resp_.cfg.post_ms / 1000 + kSettleS) * fs_);
+    const auto wait = static_cast<int64_t>((resp_.cfg.to_ms() / 1000 + kSettleS) * fs_);
     while (!resp_pending_.empty() && resp_pending_.front() + wait <= t_end_) {
         add_trial_locked(resp_pending_.front());
         resp_pending_.pop_front();
@@ -317,15 +329,14 @@ void StateStore::settle_response_locked() {
 
 void StateStore::add_trial_locked(int64_t t) {
     const double bin = resp_.cfg.bin_ms * fs_ / 1000;
-    const double pre = resp_.cfg.pre_ms * fs_ / 1000;
+    const int pre = resp_.cfg.pre_bins(), post = resp_.cfg.post_bins();
     const auto slack = static_cast<int64_t>(kDisorderS * fs_);
-    const auto lo = t - static_cast<int64_t>(pre), hi = t + static_cast<int64_t>(resp_.cfg.post_ms * fs_ / 1000);
+    const auto lo = t - static_cast<int64_t>(pre * bin), hi = t + static_cast<int64_t>(post * bin);
     auto it = std::lower_bound(raster_.begin(), raster_.end(), lo - slack,
                                [](const RasterEvent& e, int64_t v) { return e.t < v; });
     for (; it != raster_.end() && it->t < hi + slack; ++it) {
-        const auto b = static_cast<int>(std::floor((it->t - t + pre) / bin));
-        if (b >= 0 && b < resp_.bins && in_range(it->ch))
-            ++resp_.counts[static_cast<size_t>(it->ch) * resp_.bins + b];
+        const int b = response_bin(it->t - t, bin, pre, post);
+        if (b >= 0 && in_range(it->ch)) ++resp_.counts[static_cast<size_t>(it->ch) * resp_.bins + b];
     }
     resp_.trials.push_back(t);
 }
@@ -337,12 +348,26 @@ void StateStore::set_response(const ResponseConfig& cfg) {
     reset_response_locked();
     if (cfg.line < 0 || cfg.line >= 16) return;
     const auto& q = cfg.rising ? edges_[cfg.line].up : edges_[cfg.line].down;
-    const int64_t from = std::max(cover_from_, raster_from_);
-    for (int64_t t : q)
-        if (t >= from) add_trigger_locked(t);
-    resp_.skipped = 0;  // 保留时段之外的旧触发不算「没计入」
-    settle_response_locked();
+    // 保留时段之外、点「重新累计」之前的旧触发都不算，也不算「没计入」。
+    const int64_t from = std::max({cover_from_, raster_from_, resp_from_});
+    if (cover_from_ >= 0) resp_backlog_.assign(std::lower_bound(q.begin(), q.end(), from), q.end());
 }
+
+void StateStore::work_response(double budget_ms) {
+    const auto t0 = std::chrono::steady_clock::now();
+    auto spent = [&] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); };
+    do {  // 每算完一次触发就放一次锁，工作线程不会被长时间挡住
+        std::lock_guard<std::mutex> lk(mtx_);
+        if (resp_backlog_.empty()) return;
+        const int skipped = resp_.skipped;
+        add_trigger_locked(resp_backlog_.front());
+        resp_backlog_.pop_front();
+        resp_.skipped = skipped;  // 窗口伸到保留时段之外的旧触发，不提示
+        settle_response_locked();
+    } while (spent() < budget_ms);
+}
+
+ResponseConfig StateStore::response_config() const { std::lock_guard<std::mutex> lk(mtx_); return resp_.cfg; }
 
 void StateStore::set_channel_noise(int ch, const ChannelNoise& n) {
     std::lock_guard<std::mutex> lk(mtx_);
@@ -517,6 +542,7 @@ UnitSummary StateStore::summarize(const ChannelState& c, int uid, const UnitStat
     e.rate_hz = r.rate_hz;
     e.isi_pairs = u.isi_pairs;
     e.isi_short = u.isi_short;
+    r.isi_expected = static_cast<float>(e.isi_pairs * (std::exp(-e.rate_hz * kDeadS) - std::exp(-e.rate_hz * kIsiS)));
     r.grade = grade_unit(e, r.isi_ratio);
     return r;
 }
@@ -597,8 +623,26 @@ std::shared_ptr<StateStore> StateStore::freeze() const {
 
 int64_t StateStore::now() const { std::lock_guard<std::mutex> lk(mtx_); return t_end_; }
 
-LiveFrame StateStore::live() const {
-    std::lock_guard<std::mutex> lk(mtx_);
+LiveFrame StateStore::live() const { std::lock_guard<std::mutex> lk(mtx_); return live_locked(); }
+
+std::shared_ptr<const Numbers> StateStore::numbers() const {
+    constexpr int64_t kEveryMs = 400;
+    std::lock_guard<std::mutex> own(numbers_mtx_);
+    const int64_t now = wall_ms();
+    if (!numbers_stale_.exchange(false) && numbers_ && now - numbers_ms_ < kEveryMs) return numbers_;
+    auto n = std::make_shared<Numbers>();
+    n->version = numbers_ ? numbers_->version + 1 : 1;
+    {
+        std::lock_guard<std::mutex> lk(mtx_);
+        n->stats = stats_locked();
+        n->live = live_locked();
+    }
+    numbers_ = n;
+    numbers_ms_ = now;
+    return n;
+}
+
+LiveFrame StateStore::live_locked() const {
     LiveFrame f;
     f.t_end = t_end_;
     f.fs = fs_;
@@ -612,6 +656,7 @@ LiveFrame StateStore::live() const {
         o.bad = c.bad;
         o.measured = c.noise.valid;
         o.last_t = c.last_spike;
+        o.last_unit_t = c.last_unit_spike;
         o.sigma = c.noise.sigma;
         o.amp99 = c.noise.amp99;
     }
@@ -631,7 +676,7 @@ ScopeData StateStore::scope(int ch, int max_points) const {
     d.fs = fs_;
     if (!in_range(ch)) return d;
     const auto& c = ch_[ch];
-    const size_t n = std::min<size_t>(c.filled, std::max(0, max_points));
+    const size_t n = std::min<size_t>(c.solid, std::max(0, max_points));
     d.trace.reserve(n);
     size_t i = (c.head + c.trace.size() - n) % c.trace.size();
     for (size_t k = 0; k < n; ++k) {
@@ -674,8 +719,10 @@ std::vector<float> StateStore::rate_history(int cols) const {
     for (int i = 0; i < cols; ++i) {
         const int64_t b = hist_bin_ - cols + i;
         if (b < hist_from_ || b < 0) continue;
+        const double have = hist_cover_[b % kHistCols] / fs_;
+        if (have < 0.25 * kHistBinS) continue;  // 这半秒基本没有数据，不能写成 0 Hz
         for (size_t ch = 0; ch < ch_.size(); ++ch)
-            out[ch * cols + i] = static_cast<float>(rate_hist_[ch * kHistCols + b % kHistCols] / kHistBinS);
+            out[ch * cols + i] = static_cast<float>(rate_hist_[ch * kHistCols + b % kHistCols] / have);
     }
     return out;
 }
@@ -710,9 +757,15 @@ std::vector<int64_t> StateStore::trigger_times(int line, bool rising, int64_t fr
 void StateStore::restart_response() {
     std::lock_guard<std::mutex> lk(mtx_);
     reset_response_locked();
+    resp_from_ = t_end_;
 }
 
-ResponseResult StateStore::response() const { std::lock_guard<std::mutex> lk(mtx_); return resp_; }
+ResponseResult StateStore::response() const {
+    std::lock_guard<std::mutex> lk(mtx_);
+    ResponseResult r = resp_;
+    r.backlog = static_cast<int>(resp_backlog_.size());
+    return r;
+}
 
 std::vector<float> StateStore::wide_trace(int& ch, int max_points, int64_t t_end) const {
     std::lock_guard<std::mutex> lk(mtx_);
@@ -726,8 +779,9 @@ std::vector<float> StateStore::wide_trace(int& ch, int max_points, int64_t t_end
     return out;
 }
 
-GlobalStats StateStore::compute_stats() const {
-    std::lock_guard<std::mutex> lk(mtx_);
+GlobalStats StateStore::compute_stats() const { std::lock_guard<std::mutex> lk(mtx_); return stats_locked(); }
+
+GlobalStats StateStore::stats_locked() const {
     GlobalStats s;
     s.total_channels = static_cast<int>(ch_.size());
     s.total_spikes = total_spikes_;
@@ -745,6 +799,7 @@ GlobalStats StateStore::compute_stats() const {
                 rms.push_back(c.noise.rms);
             }
         }
+        if (c.bad) continue;  // 坏道上的分组不算单元，和小结、单元表一致
         bool any = false;
         for (const auto& u : c.units) {
             if (u.first <= 0) continue;
@@ -752,7 +807,7 @@ GlobalStats StateStore::compute_stats() const {
             ++s.units_total;
             const UnitSummary sum = summarize(c, u.first, u.second);
             const UnitGrade g = sum.grade;
-            if (!c.bad && u.second.count >= kMinUnitSpikes) snr.push_back(sum.snr);
+            if (u.second.count >= kMinUnitSpikes) snr.push_back(sum.snr);
             s.units_good += g == UnitGrade::Good;
             s.units_provisional += g == UnitGrade::Provisional;
         }
