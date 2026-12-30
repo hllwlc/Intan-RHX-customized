@@ -1005,6 +1005,8 @@ void SorterModuleWindow::onRecordingTriggered(qint64 rhxTimestamp, const QString
 
 QString SorterModuleWindow::autoRecordProblem() const {
     if (rhx_->running && rhx_->recording) return QStringLiteral("正在录音，先停止再开自动录");
+    if (trig_channels_->value() > state_->num_channels())
+        return QStringLiteral("条件要至少 %1 道，但现在一共只有 %2 道，永远等不到。请把道数改小").arg(trig_channels_->value()).arg(state_->num_channels());
     if (!rhx_->filename->isValid()) return QStringLiteral("还没选存盘位置和文件名");
     if (rhx_->getFileFormatEnum() != FileFormatIntan && !rhx_->createNewDirectory->getValue())
         return QStringLiteral("现在的存盘格式每次都写同名文件，后一次会盖掉前一次。请在 RHX 的 Select File Format 里改用 Intan 格式，或勾选每次新建目录");

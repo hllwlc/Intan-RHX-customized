@@ -17,7 +17,7 @@
 #include "state_store.h"
 
 class QCheckBox;
-class QComboBox;
+class QButtonGroup;
 class QPushButton;
 class QLabel;
 class QSplitter;
@@ -87,7 +87,7 @@ private:
     std::shared_ptr<StateStore> state_;
     ChannelGrid* grid_;
     QCheckBox* common_check_;
-    QComboBox* size_combo_;
+    QButtonGroup* size_group_;
     QPushButton* prev_btn_;
     QPushButton* next_btn_;
     QLabel* page_label_;

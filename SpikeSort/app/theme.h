@@ -105,6 +105,7 @@ QPushButton, QToolButton {
     border: 1px solid #344b60; border-radius: 5px; padding: 4px 12px; min-height: 20px;
 }
 QWidget#TopBar QPushButton, QWidget#TopBar QToolButton { padding: 4px 9px; }
+QToolButton#Segment { padding: 2px 9px; min-height: 18px; border-radius: 3px; }
 QToolButton#Shut { padding: 0px 7px; min-height: 16px; border: none; background: transparent; font-size: 15px; }
 QToolButton#Shut:hover { background-color: #24485a; }
 QWidget#TopBar QToolButton#Arrow { padding: 4px 2px; }

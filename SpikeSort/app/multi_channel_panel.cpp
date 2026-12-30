@@ -2,8 +2,8 @@
 #include "theme.h"
 
 #include <QHBoxLayout>
+#include <QButtonGroup>
 #include <QCheckBox>
-#include <QComboBox>
 #include "hud.h"
 #include "plots.h"
 #include <QLabel>
@@ -12,6 +12,7 @@
 #include <QPolygonF>
 #include <QPushButton>
 #include <QSplitter>
+#include <QToolButton>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <chrono>
@@ -225,17 +226,26 @@ MultiChannelPanel::MultiChannelPanel(std::shared_ptr<StateStore> state, QWidget*
     connect(next_btn_, &QPushButton::clicked, this, &MultiChannelPanel::next_page);
     auto* size_label = new QLabel(QStringLiteral("每页"), right);
     size_label->setStyleSheet(QString("color:%1; font-size:12px;").arg(theme::PLOT_MUTED));
-    size_combo_ = new QComboBox(right);
-    for (int n : {32, 64, 128, 256, 512, 1024})
-        size_combo_->addItem(QStringLiteral("%1 道").arg(n), n);
-    size_combo_->setCurrentIndex(1);
-    connect(size_combo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int i) {
+    bar->addWidget(size_label);
+    auto* sizes = new QHBoxLayout();
+    sizes->setSpacing(2);
+    size_group_ = new QButtonGroup(this);
+    for (int n : {32, 64, 128, 256, 512, 1024}) {
+        auto* b = new QToolButton(right);
+        b->setObjectName("Segment");
+        b->setText(QString::number(n));
+        b->setCheckable(true);
+        b->setToolTip(QStringLiteral("每页显示 %1 道").arg(n));
+        size_group_->addButton(b, n);
+        sizes->addWidget(b);
+    }
+    size_group_->button(page_size_)->setChecked(true);
+    connect(size_group_, &QButtonGroup::idClicked, this, [this](int n) {
         const int old_start = page_ * page_size_;
-        page_size_ = size_combo_->itemData(i).toInt();
+        page_size_ = n;
         page_ = old_start / page_size_;  // 切换后仍停在原来那批通道
     });
-    bar->addWidget(size_label);
-    bar->addWidget(size_combo_);
+    bar->addLayout(sizes);
     common_check_ = new QCheckBox(QStringLiteral("各格同一量程"), right);
     common_check_->setToolTip(QStringLiteral("不勾：每格按自己的最大值撑满，看形状；勾上：所有格用同一量程，能比较幅值大小"));
     connect(common_check_, &QCheckBox::toggled, this, [this](bool on) { common_ = on; });
