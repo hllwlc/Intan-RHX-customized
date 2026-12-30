@@ -471,15 +471,16 @@ void SaveToDiskThread::setStatusBarRecording(double bytesPerMinute, const QStrin
     const bool spaceKnown = freeDiskBytes >= 0 && bytesPerMinute > 0.0;
     emit diskSpace(spaceKnown ? freeDiskBytes / (1024.0 * 1024.0 * 1024.0) : -1.0, spaceKnown ? freeDiskBytes / bytesPerMinute : -1.0);
     if (spaceKnown) {
-        space = tr("  Disk free / 磁盘剩余: ") + QString::number(freeDiskBytes / (1024.0 * 1024.0 * 1024.0), 'f', 1) +
-                tr(" GB, about ") + QString::number(freeDiskBytes / bytesPerMinute, 'f', 0) + tr(" min left.");
+        space = tr("Disk free / 磁盘剩余 ") + QString::number(freeDiskBytes / (1024.0 * 1024.0 * 1024.0), 'f', 1) +
+                tr(" GB, about ") + QString::number(freeDiskBytes / bytesPerMinute, 'f', 0) + tr(" min left.  ");
     }
 
-    emit setStatusBar(tr("Saving data to ") + statusFilename +
+    // Free space comes first: the file path is long and the end of this line is cut off in narrow windows.
+    emit setStatusBar(space + tr("Saving data to ") + statusFilename +
                       ".  (" + QString::number(bytesPerMinute / (1024.0 * 1024.0), 'f', 1) +
                       tr(" MB/minute.  File size may be reduced by disabling unused inputs.)  "
                          "Total data saved: ") + QString::number(totalBytesSaved / (1024.0 * 1024.0), 'f', 1) +
-                      tr(" MB.") + space);
+                      tr(" MB."));
     emit setTimeLabel(timeString);
 }
 

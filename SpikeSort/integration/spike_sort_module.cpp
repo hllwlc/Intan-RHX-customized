@@ -27,6 +27,13 @@ void SpikeSortModule::shutdown(ControllerInterface* ci) {
     delete std::exchange(inst_, nullptr);
 }
 
+void SpikeSortModule::shutdown(ControllerInterface* ci) {
+    if (!inst_ || inst_->ci_ != ci) return;
+    inst_->stopThreads();
+    delete inst_->window_.data();
+    delete std::exchange(inst_, nullptr);
+}
+
 SpikeSortModule* SpikeSortModule::instance() {
     if (!inst_) inst_ = new SpikeSortModule();
     return inst_;

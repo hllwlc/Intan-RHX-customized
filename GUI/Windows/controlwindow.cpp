@@ -1099,6 +1099,10 @@ void ControlWindow::stopAndReportAnyErrors()
         QMessageBox::critical(this, tr("Error"), queuedErrorMessage);
         queuedErrorMessage.clear();
     }
+    if (closeAfterStop) {
+        closeAfterStop = false;
+        QTimer::singleShot(0, this, &QWidget::close);
+    }
 }
 
 void ControlWindow::setStatusBarReady()
@@ -1696,8 +1700,14 @@ void ControlWindow::closeEvent(QCloseEvent *event)
 {
     // Perform any clean-up here before application closes.
     state->sweeping = false;
-    if (state->running)
+    if (state->running) {
+        // We are inside runController()'s processEvents().  Quitting from here either crashes or leaves the process
+        // alive without windows, so stop first and close again once runController() has returned.
+        closeAfterStop = true;
+        event->ignore();
         emit sendSetCommand("RunMode", "Stop");
+        return;
+    }
 
     event->accept();
 }

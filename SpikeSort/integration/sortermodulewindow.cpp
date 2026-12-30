@@ -1025,7 +1025,7 @@ void SorterModuleWindow::onAutoRecord() {
     const QString problem = autoRecordProblem();
     if (!problem.isEmpty()) {
         say(problem.toHtmlEscaped(), true);
-        if (!rhx_->filename->isValid() && !rhx_->running) control("selectBaseFilenameSlot");
+        if (!rhx_->filename->isValid() && !rhx_->running && trig_channels_->value() <= state_->num_channels()) control("selectBaseFilenameSlot");
         return;
     }
     if (rhx_->running) {  // 只在看、没在录：先停一下，停稳后自动进入等待

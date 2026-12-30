@@ -126,7 +126,7 @@ SorterModuleWindow QTimer(40ms，关窗即停) → 仅刷新当前页 → 面板
 | `Engine/Processing/SaveManagers/fileper*.cpp` | 文件头对象写完就释放 | 原来每次录音漏一份 |
 | `Engine/Threads/savetodiskthread.{h,cpp}` | 见下 | 录音安全 |
 | `GUI/Windows/controlwindow.{h,cpp}` | `sorterTriggeredRecordSlot()`；`SpikeSortModule::attach()` 与 `menuAction()` | 放电自动录；常驻读线程；菜单项 |
-| `GUI/Dialogs/boardselectdialog.cpp`、`GUI/Windows/controlwindow.cpp` | 退出时先停模块、再放主窗口和控制器（来自 `feat/qt-60-spike-theme`） | 采集中退出不崩 |
+| `GUI/Windows/controlwindow.{h,cpp}`、`GUI/Dialogs/boardselectdialog.cpp` | 采集中关窗先停采，等 `runController()` 返回后再关；主窗口改由 `BoardSelectDialog` 在事件循环结束后释放，释放前先 `SpikeSortModule::shutdown()` | 采集循环还在用主窗口时就释放会崩溃；在循环里处理退出请求，进程会没有窗口却不结束（后半部分来自 `feat/qt-60-spike-theme`） |
 
 写盘线程的改动：
 
