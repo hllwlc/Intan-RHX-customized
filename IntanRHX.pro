@@ -26,6 +26,7 @@ INCLUDEPATH += $$PWD/GUI/Windows/
 
 
 SOURCES += main.cpp \
+    GUI/rhxtheme.cpp \
     Engine/API/Synthetic/playbackrhxcontroller.cpp \
     Engine/API/Synthetic/randomnumber.cpp \
     Engine/API/Synthetic/synthdatablockgenerator.cpp \
@@ -142,6 +143,7 @@ SOURCES += main.cpp \
 
 
 HEADERS += \
+    GUI/rhxtheme.h \
     Engine/API/Synthetic/playbackrhxcontroller.h \
     Engine/API/Synthetic/randomnumber.h \
     Engine/API/Synthetic/synthdatablockgenerator.h \

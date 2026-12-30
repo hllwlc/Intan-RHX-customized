@@ -28,6 +28,7 @@
 //
 //------------------------------------------------------------------------------
 
+#include "GUI/rhxtheme.h"
 #include "statusbars.h"
 
 StatusBars::StatusBars(QWidget *parent) :
@@ -41,7 +42,20 @@ StatusBars::StatusBars(QWidget *parent) :
     swMinorWarningCount = 0;
     swMajorWarningCount = 0;
 
-    background = QImage(":images/status_header.png");
+    // Cache the static scale, keeping one logical pixel per percent.
+    background = QImage(162, 36, QImage::Format_ARGB32_Premultiplied);
+    background.fill(QColor("#142433"));
+    QPainter scale(&background);
+    QFont labelFont = font();
+    labelFont.setPixelSize(10);
+    scale.setFont(labelFont);
+    scale.setPen(QColor(RhxTheme::Muted));
+    const QStringList labels{tr("HW Buf"), tr("SW Buf"), tr("CPU")};
+    for (int i = 0; i < labels.size(); ++i) {
+        scale.drawText(QRect(0, i * 12, 47, 12), Qt::AlignRight | Qt::AlignVCenter, labels[i]);
+        scale.fillRect(54, i * 12 + 4, 100, 5, QColor(RhxTheme::Plot));
+    }
+    scale.end();
     setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     setMinimumSize(background.size());
     setMaximumSize(background.size());
@@ -63,9 +77,9 @@ void StatusBars::paintEvent(QPaintEvent* /* event */)
     QPainter painter(&image);
     painter.drawImage(QPoint(0, 0), background);
 
-    painter.fillRect(QRect(48, 3, round(hwBufferPercent), 5), colorFromPercent(hwBufferPercent));
-    painter.fillRect(QRect(48, 11, round(swBufferPercent), 5), colorFromPercent(swBufferPercent));
-    painter.fillRect(QRect(48, 19, round(cpuLoadPercent), 5), colorFromPercent(cpuLoadPercent));
+    painter.fillRect(QRect(54, 4, round(hwBufferPercent), 5), colorFromPercent(hwBufferPercent));
+    painter.fillRect(QRect(54, 16, round(swBufferPercent), 5), colorFromPercent(swBufferPercent));
+    painter.fillRect(QRect(54, 28, round(cpuLoadPercent), 5), colorFromPercent(cpuLoadPercent));
 
     QStylePainter stylePainter(this);
     stylePainter.drawImage(0, 0, image);
@@ -159,7 +173,7 @@ void StatusBars::updateBars(double hwBufferPercent_, double swBufferPercent_, do
 
 QColor StatusBars::colorFromPercent(double percent) const
 {
-    if (percent >= MajorWarningThreshold) return QColor(245, 10, 0); // red
-    else if (percent >= MinorWarningThreshold) return QColor(255, 191, 0); // amber
-    else return QColor(0, 150, 0); // green
+    if (percent >= MajorWarningThreshold) return QColor(RhxTheme::Danger); // red
+    else if (percent >= MinorWarningThreshold) return QColor(RhxTheme::Amber); // amber
+    else return QColor(RhxTheme::Accent); // green
 }

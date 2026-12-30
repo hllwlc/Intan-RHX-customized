@@ -28,6 +28,7 @@
 //
 //------------------------------------------------------------------------------
 
+#include "GUI/rhxtheme.h"
 #include "tcpdisplay.h"
 #include "rhxcontroller.h"
 
@@ -396,17 +397,17 @@ void TCPDisplay::updateCommandWidgets()
 {
     if (state->tcpCommandCommunicator->communicator->status == Connected) {
         commandsStatus->setText(tr("Connected"));
-        commandsStatus->setStyleSheet("QLabel { color : green; }");
+        commandsStatus->setStyleSheet(QStringLiteral("color: %1;").arg(RhxTheme::Accent));
         commandsConnectButton->setEnabled(false);
         commandsDisconnectButton->setEnabled(true);
     } else if (state->tcpCommandCommunicator->communicator->status == Pending) {
         commandsStatus->setText(tr("Pending"));
-        commandsStatus->setStyleSheet("QLabel {color : orange; }");
+        commandsStatus->setStyleSheet(QStringLiteral("color: %1;").arg(RhxTheme::Amber));
         commandsConnectButton->setEnabled(false);
         commandsDisconnectButton->setEnabled(true);
     } else {
         commandsStatus->setText(tr("Disconnected"));
-        commandsStatus->setStyleSheet("QLabel {color : red; }");
+        commandsStatus->setStyleSheet(QStringLiteral("color: %1;").arg(RhxTheme::Danger));
         commandsConnectButton->setEnabled(true);
         commandsDisconnectButton->setEnabled(false);
     }
@@ -420,15 +421,15 @@ void TCPDisplay::updateDataOutputWidget(ConnectionStatus status, QPushButton* co
     switch (status) {
     case Connected:
         statusLabel->setText(portName + " Port Connected");
-        statusLabel->setStyleSheet("QLabel { color : green; }");
+        statusLabel->setStyleSheet(QStringLiteral("color: %1;").arg(RhxTheme::Accent));
         break;
     case Pending:
         statusLabel->setText(portName + " Port Pending");
-        statusLabel->setStyleSheet("QLabel { color : orange; }");
+        statusLabel->setStyleSheet(QStringLiteral("color: %1;").arg(RhxTheme::Amber));
         break;
     default:
         statusLabel->setText(portName + " Port Disconnected");
-        statusLabel->setStyleSheet("QLabel { color : red; }");
+        statusLabel->setStyleSheet(QStringLiteral("color: %1;").arg(RhxTheme::Danger));
     }
 }
 

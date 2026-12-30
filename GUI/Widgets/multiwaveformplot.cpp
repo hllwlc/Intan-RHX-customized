@@ -29,11 +29,13 @@
 //------------------------------------------------------------------------------
 
 #include <limits>
+#include "GUI/rhxtheme.h"
 #include "controllerinterface.h"
 #include "waveformfifo.h"
 #include "waveformselectdialog.h"
 #include "waveformdisplaycolumn.h"
 #include "multiwaveformplot.h"
+#include <QFontDatabase>
 
 MultiWaveformPlot::MultiWaveformPlot(int columnIndex_, WaveformDisplayManager* waveformManager_,
                                      ControllerInterface *controllerInterface_, SystemState *state_,
@@ -74,7 +76,9 @@ MultiWaveformPlot::MultiWaveformPlot(int columnIndex_, WaveformDisplayManager* w
 
     int fontSize = 8;
     if (state->highDPIScaleFactor > 1) fontSize = 12;
-    labelFont = new QFont("Courier New", fontSize);
+    labelFont = new QFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    labelFont->setFamilies({"Menlo", "Consolas", "DejaVu Sans Mono", labelFont->family()});
+    labelFont->setPointSize(fontSize);
     labelFontMetrics = new QFontMetrics(*labelFont);
     labelHeight = labelFontMetrics->ascent() + 1;
 
@@ -346,7 +350,7 @@ void MultiWaveformPlot::paintEvent(QPaintEvent* /* event */)
         // Draw y = 0 baseline.
         if (hoverWaveIndex.index >= 0 && cursorInWaveformArea && !dragState.dragging) {
             yPosition = listManager->displayedWaveform(hoverWaveIndex)->yCoord;
-            painter.setPen(QColor(72, 72, 72));
+            painter.setPen(QColor(54, 77, 97));
             painter.drawLine(QPoint(regionWaveforms1.left(), yPosition), QPoint(regionWaveforms1.right() - 1, yPosition));
         }
 
@@ -723,7 +727,7 @@ void MultiWaveformPlot::paintEvent(QPaintEvent* /* event */)
         // Draw y = 0 baseline.
         if (hoverWaveIndex.index >= 0 && cursorInWaveformArea && !dragState.dragging) {
             yPosition = listManager->displayedWaveform(hoverWaveIndex)->yCoord;
-            painter.setPen(QColor(72, 72, 72));
+            painter.setPen(QColor(54, 77, 97));
             painter.drawLine(QPoint(regionWaveforms1.left(), yPosition), QPoint(regionWaveforms1.right() - 1, yPosition));
         }
 
@@ -1223,7 +1227,7 @@ void MultiWaveformPlot::drawVerticalTimeLines(QPainter &painter, int xPosition, 
     float xSize = (float) waveformManager->getWidthInPixels() / 10.0F;
     float yTop = (float) regionWaveforms[state->labelWidth->getIndex()].top();
     float yBottom = (float) regionWaveforms[state->labelWidth->getIndex()].bottom();
-    painter.setPen(QColor(72, 72, 72));
+    painter.setPen(QColor(54, 77, 97));
     float x = (float) xPosition;
     int step = timeAxisStep();
     for (int i = 0; i <= 10; i += step) {
@@ -1269,7 +1273,7 @@ void MultiWaveformPlot::drawTimeAxis(QPainter &painter, int tScaleInMsec, QPoint
 
     const QColor BackgroundColor = QColor(state->backgroundColor->getValueString());
     if (BackgroundColor.value() < 128) {  // Ensure time axis is visible against background.
-        painter.setPen(Qt::white);
+        painter.setPen(QColor(RhxTheme::Text));
     } else {
         painter.setPen(Qt::black);
     }
@@ -1407,6 +1411,20 @@ void MultiWaveformPlot::drawWaveformLabel(QPainter &painter, const QString& name
     int x = position.x() + 3;
     int x1 = x - labelWidth1 + 2;
     int xFilterText = x - labelWidthFilter1 - 5;
+    // Keep the assigned channel color as a thin key, with solid fill for selection.
+    // Use opaque tints so incremental repaints cannot accumulate alpha.
+    const QColor channelColor = color;
+    const bool selected = textColor == Qt::black;
+    if (!selected) {
+        static const QColor base(RhxTheme::Plot);
+        color = QColor((base.red() * 5 + channelColor.red()) / 6,
+                       (base.green() * 5 + channelColor.green()) / 6,
+                       (base.blue() * 5 + channelColor.blue()) / 6);
+        textColor = QColor((channelColor.red() + 255) / 2,
+                           (channelColor.green() + 255) / 2,
+                           (channelColor.blue() + 255) / 2);
+    }
+
     int xText;
     if (drawFilterText) {
         painter.fillRect(x1, y1, xFilterText - x1 - 3, labelHeight, color);
@@ -1421,7 +1439,7 @@ void MultiWaveformPlot::drawWaveformLabel(QPainter &painter, const QString& name
     if (labelWidthIndex != 0) painter.drawText(xText, y2, mainText);
 
     if (labelWidthIndex == 2) {
-        bool darkText = textColor == Qt::black;
+        const bool darkText = selected;
         int xOffset = 0;
         if (channel->isEnabled()) {
             bool oldSaveFile = (state->fileFormat->getValue().toLower() == "traditional");  // Old .rhd/.rhs file format does not support LOW, HIGH, SPK.
@@ -1448,6 +1466,7 @@ void MultiWaveformPlot::drawWaveformLabel(QPainter &painter, const QString& name
             painter.drawImage(x1 + xOffset + 1, y1, darkText ? stimSelectedBadge : stimBadge);
         }
     }
+    if (!selected) painter.fillRect(x1, y1, 2, labelHeight, channelColor);
 }
 
 void MultiWaveformPlot::drawYScaleBar(QPainter &painter, QPoint cursor, int yPosition, int maxHeight,

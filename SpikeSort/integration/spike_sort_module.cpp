@@ -3,6 +3,7 @@
 #include <QAction>
 #include <QCoreApplication>
 #include <QWidget>
+#include <utility>
 
 #include "controllerinterface.h"
 #include "state_store.h"
@@ -15,7 +16,16 @@ SpikeSortModule* SpikeSortModule::inst_ = nullptr;
 
 SpikeSortModule::SpikeSortModule(QObject* parent) : QObject(parent) {}
 
-SpikeSortModule::~SpikeSortModule() { stopThreads(); }
+SpikeSortModule::~SpikeSortModule() {
+    // Worker 析构时仍会通过 FifoBlockSource 访问读线程，先销毁窗口及其 Worker，再停读线程。
+    delete window_.data();
+    stopThreads();
+}
+
+void SpikeSortModule::shutdown(ControllerInterface* ci) {
+    if (!inst_ || inst_->ci_ != ci) return;
+    delete std::exchange(inst_, nullptr);
+}
 
 SpikeSortModule* SpikeSortModule::instance() {
     if (!inst_) inst_ = new SpikeSortModule();

@@ -31,8 +31,10 @@
 #include <QSettings>
 #include "datafilereader.h"
 #include "boardselectdialog.h"
+#include "GUI/rhxtheme.h"
 #include "scrollablemessageboxdialog.h"
 #include "advancedstartupdialog.h"
+#include "spike_sort_module.h"
 
 // Check if FrontPanel DLL is loaded, and create an instance of okCFrontPanel.
 BoardIdentifier::BoardIdentifier(QWidget *parent_) :
@@ -382,6 +384,8 @@ BoardSelectDialog::BoardSelectDialog(QString settingsFileName, QWidget *parent) 
     useOpenCL(true),
     playbackPorts(255)
 {
+    RhxTheme::applyToWindow(*this);
+
     // Information used by QSettings to save basic settings across sessions.
     QCoreApplication::setOrganizationName(OrganizationName);
     QCoreApplication::setOrganizationDomain(OrganizationDomain);
@@ -490,6 +494,10 @@ BoardSelectDialog::BoardSelectDialog(QString settingsFileName, QWidget *parent) 
 
 BoardSelectDialog::~BoardSelectDialog()
 {
+    // The sorter reads the controller's waveform FIFO even when its window is closed.
+    spikesort::SpikeSortModule::shutdown(controllerInterface);
+    // The event loop has returned, so the controller no longer uses the display.
+    delete controlWindow;
     if (boardIdentifier) delete boardIdentifier;
     if (dataFileReader) delete dataFileReader;
     if (controllerInterface) delete controllerInterface;

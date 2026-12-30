@@ -32,6 +32,7 @@
 #include "abstractrhxcontroller.h"
 #include "rhxglobals.h"
 #include "spikeplot.h"
+#include "GUI/rhxtheme.h"
 
 SpikePlot::SpikePlot(SystemState* state_, QWidget *parent) :
     QWidget(parent),
@@ -55,7 +56,7 @@ SpikePlot::SpikePlot(SystemState* state_, QWidget *parent) :
     tStepMsec = 1000.0 / state->sampleRate->getNumericValue();
 
     image = QImage(size(), QImage::Format_ARGB32_Premultiplied);
-    image.fill(Qt::black);
+    image.fill(QColor(RhxTheme::Plot));
 }
 
 SpikePlot::~SpikePlot()
@@ -116,10 +117,10 @@ void SpikePlot::paintEvent(QPaintEvent * /* event */)
 
     // Clear old display.
     QRect imageFrame(rect());
-    painter.fillRect(imageFrame, QBrush(Qt::black));
+    painter.fillRect(imageFrame, QColor(RhxTheme::Plot));
 
     // Draw border around Widget display area.
-    painter.setPen(Qt::darkGray);
+    painter.setPen(QColor(RhxTheme::Border));
     painter.drawRect(QRect(0, 0, width() - 1, height() - 1));
 
     const int TextBoxWidth = fontMetrics().horizontalAdvance("+5000 " + MicroVoltsSymbol);
@@ -187,7 +188,7 @@ void SpikePlot::paintEvent(QPaintEvent * /* event */)
     if (showArtifactThreshold) {
         int artifactThreshold = state->suppressionThreshold->getValue();
         if (artifactThreshold <= ct.yMaxReal()) {
-            painter.setPen(Qt::blue);
+            painter.setPen(QColor(RhxTheme::Blue));
             plotDecorator.drawHorizontalAxisLine(ct, artifactThreshold);
             plotDecorator.drawHorizontalAxisLine(ct, -artifactThreshold);
             plotDecorator.drawLabeledTickMarkLeft(artifactThreshold, ct, artifactThreshold, 0);
@@ -197,17 +198,17 @@ void SpikePlot::paintEvent(QPaintEvent * /* event */)
 
     // Write waveform name.
     if (channel) {
-        painter.setPen(Qt::white);
+        painter.setPen(QColor(RhxTheme::Text));
         plotDecorator.writeLabel(channel->getNativeAndCustomNames(), ct.xLeft() + 2, ct.yTop() - 1,
                                  Qt::AlignLeft | Qt::AlignBottom);
     }
 
     // Draw horizonal axis lines.
-    painter.setPen(Qt::white);
+    painter.setPen(QColor(RhxTheme::Muted));
     plotDecorator.drawHorizontalAxisLine(ct, 0.0);
 
     // Write voltage axis labels.
-    painter.setPen(Qt::white);
+    painter.setPen(QColor(RhxTheme::Text));
     plotDecorator.drawLabeledTickMarkLeft(0, ct, 0.0, 0);
     plotDecorator.drawLabeledTickMarkLeft("+" + QString::number(ct.yMaxReal()) + " " + MicroVoltsSymbol, ct, ct.yMaxReal(), 0);
     plotDecorator.drawLabeledTickMarkLeft(QString::number(ct.yMinReal()) + " " + MicroVoltsSymbol, ct, ct.yMinReal(), 0);
@@ -215,7 +216,7 @@ void SpikePlot::paintEvent(QPaintEvent * /* event */)
     // Draw vertical axis lines.
     int tMax = qFloor(ct.xMaxReal());
     for (int t = qCeil(ct.xMinReal()); t <= tMax; ++t) {
-        (t == 0) ? painter.setPen(Qt::white) : painter.setPen(Qt::darkGray);
+        painter.setPen(QColor(t == 0 ? RhxTheme::Muted : RhxTheme::Grid));
 
         // For tScale of 2, 4, or 6 ms, draw a vertical line every 1 ms.
         // For tScale of 10 ms, draw a vertical line every 2 ms.
@@ -246,7 +247,7 @@ void SpikePlot::paintEvent(QPaintEvent * /* event */)
         plotDecorator.drawVerticalAxisLine(ct, t);
 
         // Write time axis labels.
-        painter.setPen(Qt::white);
+        painter.setPen(QColor(RhxTheme::Text));
         plotDecorator.drawLabeledTickMarkBottom(QString::number(t) + ((t == tMax) ? " ms" : ""), ct, t, 0, t == tMax);
     }
 
@@ -255,7 +256,7 @@ void SpikePlot::paintEvent(QPaintEvent * /* event */)
     if (channel) {
         vThreshold = channel->getSpikeThreshold();
     }
-    painter.setPen(Qt::red);
+    painter.setPen(QColor(RhxTheme::Danger));
     plotDecorator.drawHorizontalAxisLine(ct, vThreshold);
     plotDecorator.drawLabeledTickMarkLeft(vThreshold, ct, vThreshold, 0);
 
@@ -272,7 +273,7 @@ void SpikePlot::paintEvent(QPaintEvent * /* event */)
             rmsText += " spikes/s";
         }
     }
-    painter.setPen(Qt::darkGreen);
+    painter.setPen(QColor(RhxTheme::Accent));
     painter.drawText(scopeFrame.left() + 6, scopeFrame.top() + 5, textBoxWidth, textBoxHeight,
                      Qt::AlignLeft | Qt::AlignTop, rmsText);
 
@@ -372,7 +373,7 @@ void SpikePlot::keyPressEvent(QKeyEvent* event)
 
 void SpikePlot::resizeEvent(QResizeEvent*) {
     image = QImage(size(), QImage::Format_ARGB32_Premultiplied);
-    image.fill(Qt::black);
+    image.fill(QColor(RhxTheme::Plot));
     update();
 }
 

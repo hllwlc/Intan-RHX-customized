@@ -1,5 +1,10 @@
 <RCC>
     <qresource prefix="/">
+        <file>GUI/rhxtheme.qss</file>
+        <file>images/theme-check.png</file>
+        <file>images/theme-chevron.png</file>
+        <file>images/theme-mixed.png</file>
+        <file>images/theme-radio.png</file>
         <file>images/usb_interface_board.png</file>
         <file>images/stim_controller_board.png</file>
         <file>images/clamp2_controller_board.png</file>

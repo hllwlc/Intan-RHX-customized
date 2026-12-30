@@ -33,6 +33,7 @@
 
 #include <QWidget>
 #include "systemstate.h"
+#include "GUI/rhxtheme.h"
 
 // Abstract Figure is a superclass that DigFigure, StimFigure, and AnOutFigure inherit from.
 // Contains general functions that are inherited, and virtual functions that are reimplemented uniquely for each class.
@@ -53,18 +54,18 @@ protected:
     QRect drawVerticalArrow(QPainter &painter, int x, int yTop, int yBottom, QColor color, QString label, bool labelLeft);
 
     // Colors used to draw the figure
-    const QColor backgroundColor = Qt::white;
-    const QColor frameColor = Qt::darkGray;
-    const QColor currentColor = Qt::darkGray;
-    const QColor currentColorHL = Qt::darkRed;
-    const QColor durationLabelColor = Qt::darkGray;
-    const QColor durationLabelColorHL = Qt::red;
-    const QColor amplitudeLabelColor = Qt::darkGray;
-    const QColor amplitudeLabelColorHL = Qt::red;
-    const QColor ampSettleColor = Qt::darkGray;
-    const QColor ampSettleColorHL = Qt::darkYellow;
-    const QColor chargeRecovColor = Qt::darkGray;
-    const QColor chargeRecovColorHL = Qt::darkGreen;
+    const QColor backgroundColor = QColor(RhxTheme::Plot);
+    const QColor frameColor = QColor(RhxTheme::Border);
+    const QColor currentColor = QColor(RhxTheme::Text);
+    const QColor currentColorHL = QColor(RhxTheme::Danger);
+    const QColor durationLabelColor = QColor(RhxTheme::Muted);
+    const QColor durationLabelColorHL = QColor(RhxTheme::Danger);
+    const QColor amplitudeLabelColor = QColor(RhxTheme::Muted);
+    const QColor amplitudeLabelColorHL = QColor(RhxTheme::Danger);
+    const QColor ampSettleColor = QColor(RhxTheme::Muted);
+    const QColor ampSettleColorHL = QColor(RhxTheme::Amber);
+    const QColor chargeRecovColor = QColor(RhxTheme::Muted);
+    const QColor chargeRecovColorHL = QColor(RhxTheme::Accent);
 
     // Sizes used to draw the figure
     const int figureXSize = 320;

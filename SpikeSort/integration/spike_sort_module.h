@@ -28,6 +28,8 @@ public:
     ~SpikeSortModule() override;  // 定义放 .cpp：头文件里成员类型不完整，否则 Mac/Linux 编不过
     // 由 ControlWindow::createMenus() 调用，返回 “Spike Sort” 菜单项。
     static QAction* menuAction(ControllerInterface* ci, SystemState* state, QWidget* parent);
+    // 仅在销毁控制器前调用。停止采集或单独关闭分选窗口时仍需排空 FIFO。
+    static void shutdown(ControllerInterface* ci);
 
     void showWindow();
     void stopThreads();  // 程序退出前停掉读线程；必须早于 RHX 释放波形缓冲
@@ -37,6 +39,7 @@ public:
 
 private:
     explicit SpikeSortModule(QObject* parent = nullptr);
+    ~SpikeSortModule() override;
     void ensureThread();
 
     static SpikeSortModule* inst_;

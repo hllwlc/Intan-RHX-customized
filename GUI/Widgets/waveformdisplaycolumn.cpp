@@ -113,6 +113,8 @@ WaveformDisplayColumn::WaveformDisplayColumn(int columnIndex_, WaveformDisplayMa
     connect(moreSpacingButton, SIGNAL(clicked()), waveformPlot, SLOT(increaseSpacing()));
 
     QHBoxLayout* toolRow = new QHBoxLayout;
+    toolRow->setSpacing(5);
+    toolRow->setContentsMargins(0, 4, 0, 2);
     toolRow->addWidget(showColumnButton);
     toolRow->addWidget(hideColumnButton);
     toolRow->addWidget(portComboBox);
