@@ -1,38 +1,50 @@
-// Spike Sort 工具窗口：控制栏 + 五标签页 + 状态栏。数据来自 RHX 内嵌 FIFO，
-// 打开即自动开始分选（无需 TCP 连接）；关闭停止分选但读线程继续 dummy-drain。
+// Spike Sort 主窗口：左侧导航 + 顶栏（来源、采集 / 录音状态、当前通道、冻结与导出）+ 可收起的设置 + 九个页面。
+// 数据来自 RHX 内嵌 FIFO，打开即开始分选；关闭停止分选，但读线程继续排空缓冲。
 #ifndef SPIKESORT_SORTERMODULEWINDOW_H
 #define SPIKESORT_SORTERMODULEWINDOW_H
 
-#include <QMainWindow>
 #include <QElapsedTimer>
+#include <QMainWindow>
 #include <QPointer>
 #include <QStringList>
 
 #include <memory>
+#include <vector>
 
+#include "sorter/online_sorter.h"
 #include "state_store.h"
 #include "worker.h"
-#include "sorter/online_sorter.h"
 
+class QButtonGroup;
 class QCheckBox;
+class QCloseEvent;
 class QComboBox;
+class QCompleter;
 class QDoubleSpinBox;
+class QFileDialog;
+class QFrame;
 class QLabel;
+class QLineEdit;
+class QMessageBox;
 class QPushButton;
 class QSpinBox;
-class QTabWidget;
+class QStackedWidget;
+class QStringListModel;
 class QTimer;
-class QCloseEvent;
-class QFileDialog;
-class QMessageBox;
+class QToolButton;
 class SystemState;
 
 namespace app {
+class MapPanel;
 class MultiChannelPanel;
+class OverviewPanel;
+class RasterPanel;
+class ResponsePanel;
 class RowViewPanel;
 class SingleChannelPanel;
-class RasterPanel;
-class MapPanel;
+class SpectrumPanel;
+class StatusLamp;
+class UnitPanel;
 }
 
 namespace spikesort {
@@ -42,13 +54,15 @@ class SorterDataThread;
 class SorterModuleWindow : public QMainWindow {
     Q_OBJECT
 public:
+    enum Page { Overview, Multi, Rows, Single, Raster, Map, Units, Response, Spectrum, PageCount };
+
     SorterModuleWindow(std::shared_ptr<app::StateStore> state, SorterDataThread* thread,
                        SystemState* rhx, QWidget* parent = nullptr);
     ~SorterModuleWindow() override;
 
     void startSorting();
-    void onRecordingTriggered(qint64 rhxTimestamp, const QString& fileStamp, bool newSegment);
     void stopSorting();
+    void onRecordingTriggered(qint64 rhxTimestamp, const QString& fileStamp, bool newSegment);
 
 protected:
     void closeEvent(QCloseEvent* event) override;
@@ -56,77 +70,126 @@ protected:
 private slots:
     void onTick();
     void onClear();
-    void onThresholdModeChanged(int index);
-    void onMultiplierChanged(double v);
-    void onThresholdChanged(double v);
-    void onSorterChanged(int index);
-    void onMaxClustersChanged(int v);
-    void onArtifactToggled(bool on);
     void onAutoRecord();
     void onLogToggled();
 
 private:
     void setupUi();
+    QWidget* buildTopBar();
+    QWidget* buildSettings();
+    QWidget* buildNav();
+    void buildShortcuts();
+
+    // 设置
     void applySettings();
     void loadSettings();
     void saveSettings();
-    void updateAlgorithmControls();
-    void notify(const QString& title, const QString& text);  // 不阻塞的提示框
-    void startLog(const QString& path);
-    void openChannel(int ch);        // 从总览/点阵/电极图跳到单通道页
-    void syncLayout();               // 头台重新扫描后刷新通道
+    void onThresholdEdited();
+    void onSorterEdited();
+    void updateSettingControls();
+    void updateBurstPreview();
+
+    // 页面与当前通道
+    void showPage(int page);
+    void selectChannel(int ch);          // 所有页面一起切到这个通道
+    void openChannel(int ch);            // 选中并打开单通道页
+    void stepChannel(int delta);
+    void findChannel(const QString& text);
+    void toggleStar();
+    void loadStars();
+    void applyMonitor();                 // 监听跟着当前通道走
+    void refreshPage();
+    std::shared_ptr<app::StateStore> view() const { return frozen_ ? frozen_ : state_; }
+    void setFrozen(bool on);
+    void setDemo(bool on);
+    void syncLayout();                   // 头台重新扫描后刷新通道
+    void readImpedance();
+
+    // 采集、录音
+    void control(const char* slot);      // 调 RHX 主窗口的同名槽，排队执行
+    QString autoRecordProblem() const;   // 现在为什么不能开自动录；空串表示可以
     void finishAutoRecord(const QString& note);
     void updateRecordState();
     void updateStatus();
+
+    // 输出
+    void notify(const QString& title, const QString& text);  // 不阻塞的提示框
+    void say(const QString& text, bool warn = false);        // 顶栏下方的提示条，几秒后自己收起
+    void startLog(const QString& path);
     bool saveUnitTable(const QString& path);
+    QString outputFolder() const;
+    void saveScreenshot();
+    void saveReport();
+    QString sourceName() const;
 
     std::shared_ptr<app::StateStore> state_;
+    std::shared_ptr<app::StateStore> frozen_;
     SorterDataThread* thread_;
     SystemState* rhx_;
     int layout_version_ = -1;
     std::unique_ptr<app::Worker> worker_;
 
-    QComboBox* threshold_mode_combo_;
-    QDoubleSpinBox* multiplier_spin_;
-    QDoubleSpinBox* threshold_spin_;
-    QComboBox* sorter_combo_;
+    // 顶栏
+    QLabel *title_label_, *source_label_;
+    app::StatusLamp* lamp_;
+    QPushButton *run_btn_, *rec_btn_, *record_btn_;
+    QLineEdit* search_;
+    QCompleter* completer_;
+    QStringListModel* names_model_;
+    QToolButton *star_btn_, *listen_btn_, *freeze_btn_, *settings_btn_, *demo_btn_;
+    QPushButton* log_btn_;
+    QFrame* notice_;
+    QLabel* notice_text_;
+    QTimer* notice_timer_;
+    QWidget *nav_, *settings_;
+
+    // 设置
+    QComboBox *threshold_mode_combo_, *sorter_combo_;
+    QDoubleSpinBox *multiplier_spin_, *threshold_spin_;
     QLabel* max_clusters_label_;
     QSpinBox* max_clusters_spin_;
     QCheckBox* artifact_reject_check_;
     QPushButton* clear_btn_;
-    QPushButton* record_btn_;
-    QPushButton* log_btn_;
-    QSpinBox* trig_channels_;
-    QSpinBox* trig_spikes_;
-    QSpinBox* pre_spin_;
-    QSpinBox* post_spin_;
+    QSpinBox *trig_channels_, *trig_spikes_, *pre_spin_, *post_spin_;
     QLabel* record_label_;
-    QString log_path_;
-    bool waiting_ = false;    // 已请求放电自动录，到 RHX 停止采集为止
-    bool saw_running_ = false;
-    bool close_confirmed_ = false;
-    int trigger_count_ = 0;
-    QStringList trigger_rows_;  // 每个自动录音文件的时间零点，停止导出时写成旁表
-    QPointer<QFileDialog> file_dialog_;
-    QPointer<QMessageBox> close_box_;
+    QLineEdit* name_edit_;
 
-    QTabWidget* tabs_;
+    // 页面
+    QStackedWidget* pages_;
+    QButtonGroup* nav_group_;
+    app::OverviewPanel* overview_;
     app::MultiChannelPanel* multi_;
     app::RowViewPanel* row_view_;
     app::SingleChannelPanel* single_;
     app::RasterPanel* raster_;
     app::MapPanel* map_;
+    app::UnitPanel* unit_;
+    app::ResponsePanel* response_;
+    app::SpectrumPanel* spectrum_;
+    int channel_ = 0;
+    QStringList stars_;                  // 按通道原生名存
 
-    QLabel* coverage_label_;
-    QLabel* filter_label_;
-    QLabel* fps_label_;
-    QLabel* latency_label_;
-    QLabel* dropped_label_;
-    QLabel* artifact_label_;
-    QLabel* active_ch_label_;
+    // 录音与导出状态
+    QString log_path_;
+    bool waiting_ = false;               // 已请求放电自动录，到 RHX 停止采集为止
+    bool saw_running_ = false;
+    bool resume_run_ = false;            // 停掉自动录之后接着普通采集
+    bool arm_when_stopped_ = false;      // 正在采集时点了自动录：先停下来再进入等待
+    bool close_confirmed_ = false;
+    int trigger_count_ = 0;
+    QStringList trigger_rows_;           // 每个自动录音文件的时间零点，停止导出时写成旁表
+    QPointer<QFileDialog> file_dialog_;
+    QPointer<QMessageBox> close_box_;
+    bool was_running_ = false, was_recording_ = false;
+    QElapsedTimer run_clock_, rec_clock_;
+    bool demo_was_fullscreen_ = false, demo_ = false;
+
+    // 状态栏
+    QLabel *coverage_label_, *config_label_, *filter_label_, *latency_label_, *dropped_label_, *artifact_label_, *fps_label_;
 
     QTimer* timer_;
     int fps_frames_ = 0;
+    double fps_ = 0;
     QElapsedTimer fps_timer_;
     sorter::ClusterMethod method_ = sorter::ClusterMethod::Gmm;
 };

@@ -1,4 +1,5 @@
 #include "raster_panel.h"
+#include "hud.h"
 #include "theme.h"
 
 #include <QCheckBox>
@@ -15,7 +16,7 @@
 namespace app {
 
 namespace {
-constexpr int kLeft = 58, kRight = 8, kTop = 6, kBottom = 26;
+constexpr int kLeft = 58, kRight = 12, kTop = 6, kBottom = 26;
 }
 
 RasterCanvas::RasterCanvas(std::shared_ptr<StateStore> state, QWidget* parent)
@@ -63,11 +64,18 @@ void RasterCanvas::refresh() {
         QPainter p(&img);
         for (int i = 0; i < count; ++i)
             if (first + i < static_cast<int>(bad_.size()) && bad_[first + i])
-                p.fillRect(QRectF(0, i * row, w, std::max(1.0, row)), QColor("#262626"));
+                p.fillRect(QRectF(0, i * row, w, std::max(1.0, row)), QColor("#262c34"));
         if (row >= 6) {
-            p.setPen(QColor("#1E1E1E"));
+            p.setPen(QColor("#0e1e2e"));
             for (int i = 1; i < count; ++i) p.drawLine(QPointF(0, i * row), QPointF(w, i * row));
         }
+    }
+    rate_max_ = 0.0f;
+    if (seconds_ > 60) {  // 逐个事件只留 60 秒，更长的看发放率
+        image_ = std::move(img);
+        draw_rates(first, count);
+        update();
+        return;
     }
     int64_t t_end = 0, t_from = 0;
     const auto events = state_->raster(seconds_, t_end, t_from);
@@ -76,7 +84,7 @@ void RasterCanvas::refresh() {
     const int mark = std::max(1, static_cast<int>(row * 0.8));
     QRgb colors[9];
     for (int i = 0; i < 9; ++i) colors[i] = theme::unit_color(i).rgb();
-    const QRgb plain = QColor("#E5E5E5").rgb();
+    const QRgb plain = qRgb(205, 232, 245);
     for (const auto& e : events) {
         const int i = e.ch - first;
         if (i < 0 || i >= count) continue;
@@ -91,6 +99,42 @@ void RasterCanvas::refresh() {
     update();
 }
 
+void RasterCanvas::draw_rates(int first, int count) {
+    const int cols = static_cast<int>(seconds_ / StateStore::kHistBinS);
+    const auto r = state_->rate_history(cols);
+    std::vector<float> good;
+    int oldest = cols;
+    for (int i = 0; i < count; ++i)
+        for (int c = 0; c < cols; ++c) {
+            const float v = r[static_cast<size_t>(first + i) * cols + c];
+            if (v < 0) continue;
+            oldest = std::min(oldest, c);
+            if (!bad_[first + i]) good.push_back(v);
+        }
+    kept_ = (cols - oldest) * StateStore::kHistBinS;
+    rate_max_ = 10.0f;
+    if (!good.empty()) {  // 上限取 99.5% 分位，个别爆发不把其余压暗
+        const size_t k = static_cast<size_t>(0.995 * (good.size() - 1));
+        std::nth_element(good.begin(), good.begin() + k, good.end());
+        rate_max_ = std::max(rate_max_, good[k]);
+    }
+    const int w = image_.width(), h = image_.height();
+    if (count <= 0) return;
+    std::vector<float> line(cols);
+    for (int y = 0; y < h; ++y) {
+        const int r0 = static_cast<int>(static_cast<int64_t>(y) * count / h), r1 = std::max(r0 + 1, static_cast<int>(static_cast<int64_t>(y + 1) * count / h));
+        std::fill(line.begin(), line.end(), -1.0f);
+        for (int i = r0; i < std::min(r1, count); ++i)
+            if (!bad_[first + i])
+                for (int c = 0; c < cols; ++c) line[c] = std::max(line[c], r[static_cast<size_t>(first + i) * cols + c]);
+        auto* px = reinterpret_cast<QRgb*>(image_.scanLine(y));
+        for (int x = 0; x < w; ++x) {
+            const float v = line[static_cast<size_t>(static_cast<int64_t>(x) * cols / w)];
+            if (v >= 0) px[x] = theme::heat_color(v / rate_max_).rgb();
+        }
+    }
+}
+
 void RasterCanvas::paintEvent(QPaintEvent*) {
     QPainter p(this);
     p.fillRect(rect(), QColor(theme::BG_PLOT));
@@ -100,20 +144,34 @@ void RasterCanvas::paintEvent(QPaintEvent*) {
     p.setPen(QColor(theme::PLOT_FG));
     if (kept_ < seconds_ - 0.2) {  // 空白是「没有数据」还是「没有放电」要分清
         const double x = area.left() + area.width() * (1.0 - std::max(0.0, kept_) / seconds_);
-        p.fillRect(QRectF(area.left(), area.top(), x - area.left(), area.height()), QColor("#1C1C1C"));
-        p.drawText(QRectF(area.left() + 6, area.top() + 4, 260, 16), QStringLiteral("灰色区域：这段时间没有数据"));
+        const QRectF none(area.left(), area.top(), x - area.left(), area.height());
+        p.fillRect(none, QColor("#0d1926"));
+        p.fillRect(none, QBrush(QColor(120, 150, 175, 40), Qt::BDiagPattern));
+        if (none.width() > 130) p.drawText(none.adjusted(8, 6, 0, 0), Qt::AlignLeft | Qt::AlignTop, QStringLiteral("斜纹：还没有数据"));
     }
     p.drawLine(area.topLeft(), area.bottomLeft());
     p.drawLine(area.bottomLeft(), area.bottomRight());
-    p.setFont(QFont("Microsoft YaHei", 8));
+    p.setFont(theme::num_font(10, false));
     int first, count;
     range(first, count);
     if (count > 0) {
         const double row = area.height() / count;
-        const int step = std::max(1, static_cast<int>(std::ceil(13.0 / row)));
-        for (int i = 0; i < count; i += step)
-            p.drawText(QRectF(0, area.top() + i * row, kLeft - 5, std::max(row, 12.0)),
-                       Qt::AlignRight | Qt::AlignTop, QString::fromStdString(names_[first + i]));
+        if (selected_ >= first && selected_ < first + count) {
+            const QRectF r(area.left(), area.top() + (selected_ - first) * row, area.width(), std::max(2.0, row));
+            p.fillRect(r, QColor(101, 244, 218, 34));
+            p.setPen(QPen(QColor(theme::ACCENT_PRIMARY), 1));
+            p.drawLine(r.topLeft(), r.topRight());
+            p.drawLine(r.bottomLeft(), r.bottomRight());
+        }
+        hud::channel_axis(p, area, names_, first, count);
+        p.setPen(QColor(theme::PLOT_FG));
+    }
+    if (rate_max_ > 0) {
+        const QRectF bar(area.right() - 190, area.top() + 8, 110, 9);
+        p.fillRect(bar.adjusted(-30, -5, 76, 7), QColor(8, 20, 33, 215));
+        for (int i = 0; i < 110; ++i) p.fillRect(QRectF(bar.left() + i, bar.top(), 1.3, bar.height()), theme::heat_color(i / 109.0f));
+        p.drawText(QRectF(bar.left() - 26, bar.top() - 3, 22, 14), Qt::AlignRight | Qt::AlignVCenter, "0");
+        p.drawText(QRectF(bar.right() + 5, bar.top() - 3, 70, 14), Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("≥ %1 Hz").arg(rate_max_, 0, 'f', 0));
     }
     for (int k = 0; k <= 5; ++k) {
         const double x = area.left() + area.width() * k / 5.0;
@@ -124,10 +182,15 @@ void RasterCanvas::paintEvent(QPaintEvent*) {
     }
 }
 
+void RasterCanvas::mousePressEvent(QMouseEvent* e) {
+    const int ch = channel_at(e->position().y());
+    if (e->button() == Qt::LeftButton && ch >= 0) emit channelSelected(ch);
+}
+
 void RasterCanvas::mouseMoveEvent(QMouseEvent* e) {
     const int ch = channel_at(e->position().y());
     if (ch < 0 || ch >= static_cast<int>(names_.size())) { setToolTip(QString()); return; }
-    setToolTip(QStringLiteral("%1 · %2 Hz%3\n双击看单通道")
+    setToolTip(QStringLiteral("%1 · %2 Hz%3\n单击选中，双击看单通道")
                    .arg(QString::fromStdString(names_[ch])).arg(state_->channel_rate(ch), 0, 'f', 1)
                    .arg(bad_[ch] ? QStringLiteral(" · 坏道") : QString()));
 }
@@ -140,32 +203,23 @@ void RasterCanvas::mouseDoubleClickEvent(QMouseEvent* e) {
 RasterPanel::RasterPanel(std::shared_ptr<StateStore> state, QWidget* parent)
     : QWidget(parent), state_(std::move(state)) {
     setAttribute(Qt::WA_StyledBackground);  // 自定义控件要这个属性才会画样式表里的底色
-    setStyleSheet(QString(
-        "QWidget { background-color: %1; color: %2; }"
-        "QComboBox { background-color: #F5F5F5; color: #000000; border: 1px solid #ADADAD; padding: 2px 8px; }"
-        "QComboBox QAbstractItemView { background-color: #F5F5F5; color: #000000; }"
-        "QToolTip { color: #000000; background-color: #F5F5F5; border: 1px solid #ADADAD; }")
-        .arg(theme::BG_PLOT, theme::PLOT_FG));
     auto* root = new QVBoxLayout(this);
-    root->setContentsMargins(6, 6, 6, 6);
-    root->setSpacing(4);
+    root->setContentsMargins(10, 8, 10, 8);
+    root->setSpacing(6);
     auto* bar = new QHBoxLayout();
     bar->setSpacing(8);
     time_combo_ = new QComboBox(this);
     for (int s : {2, 5, 10, 30, 60}) time_combo_->addItem(QStringLiteral("最近 %1 秒").arg(s), s);
+    time_combo_->addItem(QStringLiteral("最近 5 分钟（发放率）"), 300);
     time_combo_->setCurrentIndex(2);
     size_combo_ = new QComboBox(this);
     size_combo_->addItem(QStringLiteral("全部通道"), 0);
     for (int n : {32, 64, 128, 256}) size_combo_->addItem(QStringLiteral("每页 %1 道").arg(n), n);
-    for (auto* c : {time_combo_, size_combo_}) theme::apply_native_combo_style(c);
     unit_check_ = new QCheckBox(QStringLiteral("按单元上色"), this);
-    unit_check_->setStyleSheet(QString("background:%1;color:%2;").arg(theme::BG_PLOT, theme::PLOT_FG));
     unit_check_->setChecked(true);
     page_label_ = new QLabel(this);
     auto* prev = new QPushButton(QStringLiteral("◀ 上一页"), this);
     auto* next = new QPushButton(QStringLiteral("下一页 ▶"), this);
-    for (auto* b : {prev, next})
-        b->setStyleSheet(QString("color:%1; background:#1e1e1e; border:1px solid #444; padding:3px 10px;").arg(theme::PLOT_FG));
     bar->addWidget(time_combo_);
     bar->addWidget(size_combo_);
     bar->addWidget(unit_check_);
@@ -176,6 +230,7 @@ RasterPanel::RasterPanel(std::shared_ptr<StateStore> state, QWidget* parent)
     root->addLayout(bar);
     canvas_ = new RasterCanvas(state_, this);
     root->addWidget(canvas_, 1);
+    connect(canvas_, &RasterCanvas::channelSelected, this, &RasterPanel::channelSelected);
     connect(canvas_, &RasterCanvas::channelActivated, this, &RasterPanel::channelActivated);
     connect(time_combo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] { apply(); });
     connect(size_combo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] { page_ = 0; apply(); });
@@ -189,7 +244,10 @@ void RasterPanel::apply() {
     canvas_->set_options(time_combo_->currentData().toDouble(), size_combo_->currentData().toInt(), page_,
                          unit_check_->isChecked());
     page_ = std::clamp(page_, 0, canvas_->pages() - 1);
-    page_label_->setText(QStringLiteral("第 %1 / %2 页").arg(page_ + 1).arg(canvas_->pages()));
+    const int pages = canvas_->pages();
+    page_label_->setText(pages > 1 ? QStringLiteral("第 %1 / %2 页").arg(page_ + 1).arg(pages) : QString());
+    for (auto* b : findChildren<QPushButton*>()) b->setVisible(pages > 1);  // 只有一页时不占地方
+    unit_check_->setEnabled(time_combo_->currentData().toInt() <= 60);
     canvas_->refresh();
 }
 

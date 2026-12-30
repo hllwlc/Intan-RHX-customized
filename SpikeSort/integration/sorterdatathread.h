@@ -41,6 +41,8 @@ public:
     void reset_dropped() { dropped_.store(0); }
     double sampleRate() const { return sampleRate_.load(); }
     int numChannels() const { return numChannels_.load(); }
+    // 关注通道：它的宽带波形随块捎带出去，供频谱页用。
+    void setFocusChannel(int ch) { focus_.store(ch); }
 
 protected:
     void run() override;
@@ -49,6 +51,7 @@ private:
     struct PlanEntry {
         int channelIndex;
         GpuWaveformAddress high;
+        GpuWaveformAddress wide;
     };
     void pushBounded(sorter::WaveformBlock&& blk);
 
@@ -65,6 +68,8 @@ private:
     mutable std::mutex planMtx_;
     std::vector<std::string> ampNames_;  // RHX 放大器通道原生名，如 A-000
     std::vector<PlanEntry> plan_;
+    const uint16_t* digitalIn_ = nullptr;
+    std::atomic<int> focus_{0};
 
     mutable std::mutex qMtx_;
     std::deque<sorter::WaveformBlock> queue_;

@@ -25,6 +25,7 @@ struct SpikeRow {
     float peak_uv = 0.0f;
     int32_t segment = 1;
     int32_t run = 1;
+    int32_t span = 0;           // 第几段连续数据；丢块或重新采集后加一，间隔不跨段计算
     int64_t exposure = 0;       // 到这一块为止本段已分选的样本数，发放率分母用
     float sigma_uv = 0.0f;      // 当时该通道的噪声 σ
     float threshold_uv = 0.0f;
@@ -40,7 +41,7 @@ public:
     // 登记某一段用的算法，写进汇总表；开始导出前登记过的也有效。
     void label_segment(int segment, const std::string& text);
     // 更新某一段已分选的样本数（没有放电的时段也要计入）。
-    void note_exposure(int segment, int64_t samples);
+    void note_exposure(int segment, int64_t samples, int block_len);
     // 停止后调用：把汇总表写进 file 并关闭。
     bool write_summary(std::FILE* file) const;
     bool active() const { return active_.load(); }
@@ -52,7 +53,7 @@ public:
 private:
     struct Tally {
         int64_t count = 0, first = 0, last = 0, pairs = 0, brief = 0, bad = 0;
-        int run = 0;
+        int span = -1;
         int64_t exposure_first = 0, exposure_last = 0;
         double peak = 0.0, sigma = 0.0, threshold = 0.0;
     };
@@ -63,7 +64,7 @@ private:
     double fs_ = 30000.0;
     std::map<std::tuple<int, int, int>, Tally> tally_;  // 段、通道、单元
     std::map<int, std::string> labels_;
-    std::map<int, int64_t> exposure_;
+    std::map<int, std::pair<int64_t, int64_t>> exposure_;  // 段 -> 导出期间分选样本数的起止
     std::thread thread_;
     std::mutex mtx_;
     std::condition_variable cv_;

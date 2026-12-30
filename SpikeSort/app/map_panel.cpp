@@ -1,4 +1,5 @@
 #include "map_panel.h"
+#include "settings.h"
 #include "theme.h"
 
 #include <QComboBox>
@@ -11,7 +12,6 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPushButton>
-#include <QSettings>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <cmath>
@@ -20,35 +20,58 @@ namespace app {
 
 MapCanvas::MapCanvas(std::shared_ptr<StateStore> state, QWidget* parent)
     : QWidget(parent), state_(std::move(state)) {
-    setMinimumSize(400, 260);
+    setMinimumSize(400, 180);
     setMouseTracking(true);
 }
 
-void MapCanvas::refresh(const ChannelMap& map, int metric) {
+void MapCanvas::refresh(const ChannelMap& map, int metric, const std::vector<float>& impedance) {
     const auto names = state_->channel_names();
-    const auto rates = state_->all_rates();
-    const auto units = state_->all_unit_counts();
-    const auto bad = state_->bad_channels();
-    const int n = static_cast<int>(names.size());
-    static const char* suffix[] = {" Hz", " 个", " µV", ""};
+    const LiveFrame live = state_->live();
+    const int n = std::min(static_cast<int>(names.size()), static_cast<int>(live.ch.size()));
+    static const char* suffix[] = {" Hz", " 个", " µV", "", " kΩ"};
+    metric_ = metric;
     unit_ = QString::fromUtf8(suffix[metric]);
     real_ = !map.empty();
     sites_.clear();
-    max_ = metric == 0 ? 10.0f : metric == 1 ? 4.0f : metric == 2 ? 5.0f : 5.0f;
+    const PortLayout grid = real_ ? PortLayout{} : port_layout(names);
+    boards_ = grid.boards;
+    std::vector<float> good;
     for (int ch = 0; ch < n; ++ch) {
-        Site s{ch, double(ch % 32), double(ch / 32), QString::fromStdString(names[ch]), 0.0f, bad[ch] != 0, {}};
+        Site s{ch, 0.0, 0.0, QString::fromStdString(names[ch]), 0.0f, live.ch[ch].bad, false, {}};
         if (real_) {
             const ChannelPos* p = map.find(names[ch]);
             if (!p) continue;  // 表里没有的通道不画，数量在上方说明
             s.x = p->x;
             s.y = p->y;
+        } else {
+            s.x = grid.pos[ch].x;
+            s.y = grid.pos[ch].y;
         }
-        const ChannelNoise q = metric >= 2 ? state_->channel_noise(ch) : ChannelNoise{};
-        s.value = metric == 0 ? rates[ch] : metric == 1 ? units[ch] : metric == 2 ? q.sigma
-                  : q.sigma > 1e-6f ? q.amp99 / q.sigma : 0.0f;
-        if (!s.bad) max_ = std::max(max_, s.value);
+        const auto& c = live.ch[ch];
+        s.known = c.measured;
+        switch (metric) {
+        case Rate: s.value = c.rate; break;
+        case Units: s.value = static_cast<float>(c.units); break;
+        case Noise: s.value = c.sigma; break;
+        case Snr: for (const auto& u : state_->unit_summaries(ch)) if (u.uid > 0) s.value = std::max(s.value, u.snr); break;
+        default:
+            s.known = ch < static_cast<int>(impedance.size()) && impedance[ch] >= 0;
+            s.value = s.known ? impedance[ch] : 0.0f;
+        }
+        if (!s.bad && s.known) good.push_back(s.value);
         sites_.push_back(s);
     }
+    // 上限取好道的 98% 分位并取整：不会全部顶到最亮，也不会被一两个极端值压暗。
+    static const float floor_max[] = {10, 4, 8, 8, 100};
+    float top = floor_max[metric];
+    mid_ = 0.0f;
+    if (!good.empty()) {
+        std::sort(good.begin(), good.end());
+        mid_ = good[good.size() / 2];
+        top = std::max(top, 1.12f * good[static_cast<size_t>(0.98 * (good.size() - 1))]);
+    }
+    const float mag = std::pow(10.0f, std::floor(std::log10(top))), q = top / mag;
+    max_ = (q <= 1 ? 1 : q <= 1.5f ? 1.5f : q <= 2 ? 2 : q <= 3 ? 3 : q <= 5 ? 5 : q <= 8 ? 8 : 10) * mag;
     update();
 }
 
@@ -73,12 +96,16 @@ void MapCanvas::paintEvent(QPaintEvent*) {
         x0 = std::min(x0, s.x); x1 = std::max(x1, s.x);
         y0 = std::min(y0, s.y); y1 = std::max(y1, s.y);
     }
+    for (const auto& b : boards_) {
+        x0 = std::min(x0, b.x); x1 = std::max(x1, b.x + b.w);
+        y0 = std::min(y0, b.y); y1 = std::max(y1, b.y + b.h);
+    }
     const QRectF area(24, 16, width() - 130, height() - 44);
     const double sx = std::max(1e-9, x1 - x0), sy = std::max(1e-9, y1 - y0);
     const double k = std::min((area.width() - 40) / std::max(sx, 1e-3), (area.height() - 40) / std::max(sy, 1e-3));
     double nearest = 1e18;  // 圆点半径按最近邻间距定，不互相盖住
     for (size_t i = 0; i < sites_.size(); ++i)
-        for (size_t j = i + 1; j < std::min(sites_.size(), i + 40); ++j) {
+        for (size_t j = i + 1; j < sites_.size(); ++j) {
             const double d = std::hypot(sites_[i].x - sites_[j].x, sites_[i].y - sites_[j].y);
             if (d > 0) nearest = std::min(nearest, d);
         }
@@ -87,15 +114,25 @@ void MapCanvas::paintEvent(QPaintEvent*) {
     QFont f("Microsoft YaHei");
     f.setPixelSize(std::clamp(static_cast<int>(radius_ * 0.62), 8, 12));
     p.setFont(f);
+    for (const auto& b : boards_) {
+        const QRectF r(area.center().x() + (b.x - (x0 + x1) / 2) * k, area.center().y() + (b.y - (y0 + y1) / 2) * k, b.w * k, b.h * k);
+        p.setPen(QPen(QColor(110, 190, 205, 110), 1));
+        p.setBrush(QColor(40, 110, 135, 26));
+        p.drawRoundedRect(r, 4, 4);
+        p.setPen(QColor("#a9d6e2"));
+        p.setFont(theme::num_font(14));
+        p.drawText(QRectF(r.left(), r.top() - 19, r.width(), 17), Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("端口 ") + QString::fromStdString(b.name));
+    }
+    p.setFont(f);
     for (auto& s : sites_) {
         s.at = QPointF(area.center().x() + (s.x - (x0 + x1) / 2) * k, area.center().y() + (s.y - (y0 + y1) / 2) * k);
-        const QColor c = s.bad ? QColor("#5A5A5A") : theme::heat_color(s.value / max_);
-        p.setPen(QPen(QColor("#9A9A9A"), 1));
+        const QColor c = s.bad ? QColor("#39444f") : !s.known ? QColor("#0d1926") : theme::heat_color(s.value / max_);
+        p.setPen(QPen(s.ch == selected_ ? QColor(theme::ACCENT_PRIMARY) : QColor("#6d8296"), s.ch == selected_ ? 3 : 1));
         p.setBrush(c);
         p.drawEllipse(s.at, radius_, radius_);
         if (s.bad) p.drawLine(s.at - QPointF(radius_, radius_) * 0.7, s.at + QPointF(radius_, radius_) * 0.7);
-        if (radius_ >= 15) {
-            p.setPen(c.lightness() > 130 ? QColor("#1A1A1A") : QColor("#FFFFFF"));
+        if (radius_ >= 13) {
+            p.setPen(c.lightness() > 120 ? QColor("#0b1622") : QColor("#eaf4fd"));
             p.drawText(QRectF(s.at.x() - radius_, s.at.y() - radius_, 2 * radius_, 2 * radius_), Qt::AlignCenter, s.name);
         }
     }
@@ -107,6 +144,11 @@ void MapCanvas::paintEvent(QPaintEvent*) {
     p.setPen(QColor(theme::PLOT_FG));
     p.drawText(QPointF(bar.right() + 4, bar.top() + 6), QString::number(max_, 'f', 0) + unit_);
     p.drawText(QPointF(bar.right() + 4, bar.bottom()), "0");
+    if (mid_ > 0) {  // 中位数游标
+        const double y = bar.bottom() - bar.height() * std::min(1.0f, mid_ / max_);
+        p.drawLine(QPointF(bar.left() - 6, y), QPointF(bar.right(), y));
+        p.drawText(QRectF(bar.left() - 96, y - 8, 86, 16), Qt::AlignRight | Qt::AlignVCenter, QStringLiteral("中位 %1").arg(mid_, 0, 'f', 1));
+    }
     if (real_) {
         const double um = std::pow(10.0, std::floor(std::log10(std::max(1.0, sx / 3))));
         p.drawLine(QPointF(24, height() - 14), QPointF(24 + um * k, height() - 14));
@@ -117,9 +159,14 @@ void MapCanvas::paintEvent(QPaintEvent*) {
 void MapCanvas::mouseMoveEvent(QMouseEvent* e) {
     const int i = site_at(e->position());
     setToolTip(i < 0 ? QString()
-                     : QStringLiteral("%1 · %2%3%4%5").arg(sites_[i].name).arg(sites_[i].value, 0, 'f', 1).arg(unit_,
+                     : QStringLiteral("%1 · %2%3%4%5\n单击选中，双击看单通道").arg(sites_[i].name, sites_[i].known ? QString::number(sites_[i].value, 'f', 1) : QStringLiteral("没测过")).arg(sites_[i].known ? unit_ : QString(),
                            real_ ? QStringLiteral(" · (%1, %2) µm").arg(sites_[i].x).arg(sites_[i].y) : QString(),
                            sites_[i].bad ? QStringLiteral(" · 坏道") : QString()));
+}
+
+void MapCanvas::mousePressEvent(QMouseEvent* e) {
+    const int i = site_at(e->position());
+    if (e->button() == Qt::LeftButton && i >= 0) emit channelSelected(sites_[i].ch);
 }
 
 void MapCanvas::mouseDoubleClickEvent(QMouseEvent* e) {
@@ -130,22 +177,15 @@ void MapCanvas::mouseDoubleClickEvent(QMouseEvent* e) {
 MapPanel::MapPanel(std::shared_ptr<StateStore> state, QWidget* parent)
     : QWidget(parent), state_(std::move(state)) {
     setAttribute(Qt::WA_StyledBackground);  // 自定义控件要这个属性才会画样式表里的底色
-    setStyleSheet(QString(
-        "QWidget { background-color: %1; color: %2; }"
-        "QComboBox { background-color: #F5F5F5; color: #000000; border: 1px solid #ADADAD; padding: 2px 8px; }"
-        "QComboBox QAbstractItemView { background-color: #F5F5F5; color: #000000; }"
-        "QPushButton { color: %2; background: #1e1e1e; border: 1px solid #444; padding: 3px 10px; }"
-        "QToolTip { color: #000000; background-color: #F5F5F5; border: 1px solid #ADADAD; }")
-        .arg(theme::BG_PLOT, theme::PLOT_FG));
     auto* root = new QVBoxLayout(this);
-    root->setContentsMargins(6, 6, 6, 6);
-    root->setSpacing(4);
+    root->setContentsMargins(10, 8, 10, 8);
+    root->setSpacing(6);
     auto* bar = new QHBoxLayout();
     bar->setSpacing(8);
     metric_ = new QComboBox(this);
     metric_->addItems({QStringLiteral("颜色：最近 2 秒发放率"), QStringLiteral("颜色：单元数"),
-                       QStringLiteral("颜色：噪声 σ"), QStringLiteral("颜色：信噪比")});
-    theme::apply_native_combo_style(metric_);
+                       QStringLiteral("颜色：噪声 σ"), QStringLiteral("颜色：最好单元的信噪比"),
+                       QStringLiteral("颜色：阻抗（RHX 里测过才有）")});
     auto* import = new QPushButton(QStringLiteral("导入构型表…"), this);
     clear_btn_ = new QPushButton(QStringLiteral("移除构型表"), this);
     note_ = new QLabel(this);
@@ -157,15 +197,17 @@ MapPanel::MapPanel(std::shared_ptr<StateStore> state, QWidget* parent)
     root->addLayout(bar);
     canvas_ = new MapCanvas(state_, this);
     root->addWidget(canvas_, 1);
+    connect(canvas_, &MapCanvas::channelSelected, this, &MapPanel::channelSelected);
     connect(canvas_, &MapCanvas::channelActivated, this, &MapPanel::channelActivated);
     connect(import, &QPushButton::clicked, this, &MapPanel::import_csv);
     connect(clear_btn_, &QPushButton::clicked, this, [this] {
         map_.clear();
         file_.clear();
-        QSettings("IntanRHX", "SpikeSort").remove("channel_map");
+        settings().remove("channel_map");
         update_note();
+        emit mapChanged();
     });
-    const QString saved = QSettings("IntanRHX", "SpikeSort").value("channel_map").toString();
+    const QString saved = settings().value("channel_map").toString();
     if (!saved.isEmpty()) load(saved, true);
     update_note();
 }
@@ -187,7 +229,8 @@ void MapPanel::load(const QString& path, bool quiet) {
     std::string err = "文件打不开";
     if (f.open(QIODevice::ReadOnly) && map_.parse(f.readAll().toStdString(), err)) {
         file_ = path;
-        QSettings("IntanRHX", "SpikeSort").setValue("channel_map", path);
+        settings().setValue("channel_map", path);
+        emit mapChanged();
     } else if (!quiet) {
         auto* box = new QMessageBox(QMessageBox::Warning, QStringLiteral("构型表没有导入"),
                                     QString::fromStdString(err), QMessageBox::Ok, this);
@@ -201,7 +244,7 @@ void MapPanel::load(const QString& path, bool quiet) {
 void MapPanel::update_note() {
     clear_btn_->setEnabled(!map_.empty());
     if (map_.empty()) {
-        note_->setText(QStringLiteral("没有构型表：按编号每行 32 个排列，位置不代表真实电极。"));
+        note_->setText(QStringLiteral("没有构型表：按端口和编号排列，位置不代表真实电极"));
         return;
     }
     int hit = 0;
@@ -214,8 +257,8 @@ void MapPanel::update_note() {
 void MapPanel::refresh() {
     if (timer_.isValid() && timer_.elapsed() < 200) return;
     timer_.restart();
-    if (const int n = state_->num_channels(); n != last_n_) { last_n_ = n; update_note(); }
-    canvas_->refresh(map_, metric_->currentIndex());
+    if (auto names = state_->channel_names(); names != last_names_) { last_names_ = std::move(names); update_note(); }
+    canvas_->refresh(map_, metric_->currentIndex(), impedance_);
 }
 
 }  // namespace app

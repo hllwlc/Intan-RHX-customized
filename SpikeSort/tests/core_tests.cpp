@@ -18,7 +18,7 @@
 
 using namespace sorter;
 
-static int failures = 0;
+int failures = 0;
 #define CHECK(cond, ...) do { const bool ok_ = (cond); if (!ok_) ++failures; \
     std::printf("  [%s] ", ok_ ? "通过" : "失败"); std::printf(__VA_ARGS__); std::printf("\n"); } while (0)
 
@@ -275,6 +275,29 @@ static void t_artifact() {
         kept += static_cast<int>(d.process_block(x, thr).size());
     }
     CHECK(kept == 1 && d.artifacts_suppressed() == C, "剔除 %lld 个，保留 %d 个", (long long)d.artifacts_suppressed(), kept);
+
+    // 伪迹分两半、相隔 4 点，落在块内任何位置都要整批剔除，且和整段一次算的结果一样。
+    int leaked = 0, lost = 0, differ = 0;
+    for (int phase = 0; phase < 128; ++phase) {
+        const int C2 = 16;
+        StreamingDetector split(p), whole(p);
+        std::vector<float> th(C2, -30);
+        auto all = quiet(0, C2, 128 * 12);
+        for (int c = 0; c < 8; ++c) all.row(c)[128 * 5 + phase + (c < 4 ? 0 : 4)] = -100;  // 半数通道
+        all.row(12)[128 * 8 + phase] = -300;                                                // 单道大峰
+        std::vector<int64_t> a, b;
+        for (int k = 0; k < 12; ++k) {
+            auto x = quiet(k * 128, C2);
+            for (int c = 0; c < C2; ++c) std::copy(all.row(c) + k * 128, all.row(c) + (k + 1) * 128, x.row(c));
+            for (auto& s : split.process_block(x, th)) a.push_back(s.timestamp * 100 + s.channel_index);
+        }
+        for (auto& s : whole.process_block(all, th)) b.push_back(s.timestamp * 100 + s.channel_index);
+        std::sort(a.begin(), a.end()); std::sort(b.begin(), b.end());
+        differ += a != b;
+        for (auto v : a) leaked += v % 100 < 8;
+        lost += std::none_of(a.begin(), a.end(), [](int64_t v) { return v % 100 == 12; });
+    }
+    CHECK(leaked == 0 && lost == 0 && differ == 0, "128 种块内相位：漏剔 %d 个、误删单道大峰 %d 次、与整段结果不同 %d 次", leaked, lost, differ);
 }
 
 static void t_trigger() {
@@ -361,6 +384,41 @@ static void t_summary() {
     std::remove(ev.c_str()); std::remove(su.c_str());
 }
 
+// 同一批事件分别进界面和 CSV 汇总：中间缺一块，间隔数和发放率两边都要一样。
+static void t_gap_summary() {
+    std::printf("缺一个数据块时，汇总表与界面的间隔数、发放率一致\n");
+    const std::string dir = std::getenv("TMPDIR") ? std::getenv("TMPDIR") : ".", ev = dir + "/ss_gap_ev.csv", su = dir + "/ss_gap_su.csv";
+    app::StateStore st(1);
+    app::SpikeLog log;
+    log.start(std::fopen(ev.c_str(), "wb"), st.channel_names(), 30000);
+    for (int i = 0; i < 480; ++i) {
+        if (i == 200) continue;
+        auto b = quiet(i * 128, 1);
+        st.record_block(b);
+        std::vector<SpikeSnippet> sn;
+        std::vector<app::SpikeRow> rows;
+        if (i == 120 || i == 199 || i == 201 || i == 420)
+            for (int u = 0; u < 2; ++u) {
+                SpikeSnippet s; s.timestamp = i * 128 + 10 + u; s.unit_id = u; s.waveform_uv.assign(60, -50.f); sn.push_back(s);
+            }
+        st.record_snippets(sn, 128);
+        log.note_exposure(st.segment(), st.sorted_samples(), 128);
+        for (auto& s : sn) {
+            app::SpikeRow r; r.timestamp = s.timestamp; r.unit = s.unit_id; r.peak_uv = -50; r.segment = st.segment();
+            r.run = st.run_index(); r.span = st.span_index(); r.exposure = st.sorted_samples(); rows.push_back(r);
+        }
+        log.push(rows);
+    }
+    log.stop(); log.write_summary(std::fopen(su.c_str(), "wb"));
+    const auto csv = read_csv(su); const auto ui = st.unit_summaries(0);
+    bool ok = csv.size() == 3 && ui.size() == 2;
+    for (size_t k = 0; ok && k < 2; ++k)
+        ok = std::atoi(csv[k + 1][13].c_str()) == ui[k].isi_pairs && ui[k].isi_pairs == 2 && std::fabs(std::atof(csv[k + 1][7].c_str()) - ui[k].rate_hz) < 0.002;
+    CHECK(ok, "U0、U1 都是 2 对间隔；发放率界面 %.3f / %.3f Hz，汇总表 %s / %s Hz", ui[0].rate_hz, ui[1].rate_hz,
+          csv.size() > 2 ? csv[1][7].c_str() : "?", csv.size() > 2 ? csv[2][7].c_str() : "?");
+    std::remove(ev.c_str()); std::remove(su.c_str());
+}
+
 static void t_map() {
     std::printf("电极构型表\n");
     app::ChannelMap m; std::string err;
@@ -370,8 +428,32 @@ static void t_map() {
     CHECK(!m.parse("原生通道名,x,y\nA-000,,0\n", err), "空坐标拒绝：%s", err.c_str());
 }
 
-int main() {
-    t_lifetime(); t_accuracy(); t_switch(); t_rates(); t_grading(); t_bad(); t_artifact(); t_trigger(); t_log(); t_clock(); t_summary(); t_map();
+void t_correlograms();
+void t_peri_stimulus();
+void t_response_store();
+void t_live_views();
+void t_spectrum();
+void t_wide_and_layout();
+
+// 不带参数跑全部；带组名（可多个）只跑那几组，run_tests.sh 用它并行。
+int main(int argc, char** argv) {
+    const std::vector<std::pair<std::string, void (*)()>> groups = {
+        {"lifetime", t_lifetime}, {"accuracy", t_accuracy}, {"switch", t_switch}, {"rates", t_rates},
+        {"grading", t_grading}, {"bad", t_bad}, {"artifact", t_artifact}, {"trigger", t_trigger}, {"log", t_log},
+        {"clock", t_clock}, {"summary", t_summary}, {"gap", t_gap_summary}, {"map", t_map}, {"correlograms", t_correlograms},
+        {"peri", t_peri_stimulus}, {"response", t_response_store}, {"live", t_live_views}, {"spectrum", t_spectrum}, {"wide", t_wide_and_layout},
+    };
+    if (argc == 2 && std::string(argv[1]) == "--list") {
+        for (const auto& g : groups) std::printf("%s\n", g.first.c_str());
+        return 0;
+    }
+    int ran = 0;
+    for (const auto& g : groups) {
+        bool want = argc < 2;
+        for (int i = 1; i < argc; ++i) want = want || g.first == argv[i];
+        if (want) { g.second(); ++ran; }
+    }
+    if (ran == 0) { std::printf("没有这个组\n"); return 2; }
     std::printf(failures ? "\n%d 项失败\n" : "\n全部通过\n", failures);
     return failures ? 1 : 0;
 }

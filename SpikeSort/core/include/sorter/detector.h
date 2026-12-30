@@ -47,7 +47,9 @@ public:
     int64_t artifacts_suppressed() const { return artifacts_suppressed_.load(); }
 
 private:
-    void filter_coincident(std::vector<SpikeSnippet>& snips, int num_channels);
+    // horizon：以后再检出的峰都不早于这一刻。离它不到一个窗的峰先扣住，等下一块到了再判，
+    // 否则伪迹正好跨在两次提交之间时，前一半会漏剔。
+    void filter_coincident(std::vector<SpikeSnippet>& snips, int num_channels, int64_t horizon);
 
     DetectorParams p_;
     std::atomic<int64_t> artifacts_suppressed_{0};
@@ -61,7 +63,8 @@ private:
     int64_t next_cross_ts_ = 0;
     std::vector<int32_t> channel_indices_;
     std::unordered_map<int32_t, int64_t> next_allowed_ts_;
-    std::vector<std::pair<int64_t, int32_t>> recent_;  // 最近事件（跨块判同步）
+    std::vector<std::pair<int64_t, int32_t>> recent_;  // 最近已有定论的事件（跨块判同步）
+    std::vector<SpikeSnippet> held_;                   // 还不能定论、扣到下一块的峰
 };
 
 }  // namespace sorter

@@ -104,6 +104,17 @@ void Worker::set_burst_trigger(bool on, const BurstConfig& cfg, std::function<vo
     trig_active_ = false;
     trig_.configure(cfg);
     trig_cb_ = std::move(cb);
+    burst_qualified_ = 0;
+    burst_fires_ = 0;
+}
+
+void Worker::set_burst_preview(const BurstConfig& cfg) {
+    std::lock_guard<std::mutex> lk(trig_mtx_);
+    if (trig_on_) return;  // 正在等放电时条件不许变
+    trig_active_ = false;
+    trig_.configure(cfg);
+    burst_qualified_ = 0;
+    burst_fires_ = 0;
 }
 
 bool Worker::start() {
@@ -212,9 +223,9 @@ void Worker::loop() {
                 latency_ms_ = 0.9f * latency_ms_.load() + 0.1f * ms;
                 state_->record_snippets(snips, blk.block_len);
                 if (log_.active()) {
-                    const int seg = state_->segment(), run = state_->run_index();
+                    const int seg = state_->segment(), run = state_->run_index(), span = state_->span_index();
                     const int64_t exposure = state_->sorted_samples();
-                    log_.note_exposure(seg, exposure);
+                    log_.note_exposure(seg, exposure, blk.block_len);
                     for (const auto& s : snips) {
                         SpikeRow r;
                         r.timestamp = s.timestamp;
@@ -223,6 +234,7 @@ void Worker::loop() {
                         r.peak_uv = *std::min_element(s.waveform_uv.begin(), s.waveform_uv.end());
                         r.segment = seg;
                         r.run = run;
+                        r.span = span;
                         r.exposure = exposure;
                         r.sigma_uv = state_->channel_noise(s.channel_index).sigma;
                         r.threshold_uv = state_->channel_threshold(s.channel_index, 0.0f);
@@ -234,14 +246,16 @@ void Worker::loop() {
             log_.push(rows);
 
             std::lock_guard<std::mutex> lk(trig_mtx_);
-            if (trig_on_) {
+            {
                 std::vector<std::pair<int64_t, int>> ev;
                 for (const auto& s : snips)
                     if (!state_->channel_bad(s.channel_index)) ev.emplace_back(s.timestamp, s.channel_index);
                 const bool on = trig_.update(std::move(ev), blk.timestamp_start + blk.block_len, sample_rate_);
+                burst_qualified_ = trig_.qualified();
                 if (on != trig_active_) {
                     trig_active_ = on;
-                    if (trig_cb_) trig_cb_(on);
+                    if (on) ++burst_fires_;
+                    if (trig_on_ && trig_cb_) trig_cb_(on);
                 }
             }
         }

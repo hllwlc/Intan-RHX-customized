@@ -43,6 +43,10 @@ public:
         return now <= active_until_;
     }
 
+    // 眼下窗口里已达标的通道数，界面用来显示「还差几道」。
+    int qualified() const { return qualified_; }
+    const BurstConfig& config() const { return cfg_; }
+
 private:
     BurstConfig cfg_;
     std::deque<std::pair<int64_t, int>> events_;

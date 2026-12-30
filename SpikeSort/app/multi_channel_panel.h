@@ -16,6 +16,7 @@
 
 #include "state_store.h"
 
+class QCheckBox;
 class QComboBox;
 class QPushButton;
 class QLabel;
@@ -27,18 +28,22 @@ class ChannelGrid : public QWidget {
     Q_OBJECT
 public:
     explicit ChannelGrid(QWidget* parent = nullptr);
-    struct Tile { QImage image; int channel = 0; QString name; QString info; bool bad = false; };
+    struct Tile { QImage image; int channel = 0; QString name; QString info; bool bad = false; bool port_start = false; };
+    void set_selected(int ch) { selected_ = ch; update(); }
     void set_tiles(std::vector<Tile> tiles, int cols, int rows);
 signals:
+    void channelSelected(int ch);   // 单击
     void channelActivated(int ch);  // 双击某格
 protected:
     void paintEvent(QPaintEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
     void mouseDoubleClickEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
 private:
     int tile_at(const QPointF& pos) const;
     std::vector<Tile> tiles_;
     int cols_ = 8, rows_ = 8;
+    int selected_ = -1;
 };
 
 class MultiChannelPanel : public QWidget {
@@ -46,9 +51,12 @@ class MultiChannelPanel : public QWidget {
 public:
     explicit MultiChannelPanel(std::shared_ptr<StateStore> state, QWidget* parent = nullptr);
     ~MultiChannelPanel() override;
+    void set_state(std::shared_ptr<StateStore> state);
+    void set_channel(int ch);
     void refresh();
 
 signals:
+    void channelSelected(int ch);
     void channelActivated(int ch);
 
 protected:
@@ -75,8 +83,10 @@ private:
     void blit_result(BgResult& r);
     int total_pages() const;
 
+    std::shared_ptr<StateStore> store();  // 后台线程也用，加锁取
     std::shared_ptr<StateStore> state_;
     ChannelGrid* grid_;
+    QCheckBox* common_check_;
     QComboBox* size_combo_;
     QPushButton* prev_btn_;
     QPushButton* next_btn_;
@@ -86,6 +96,7 @@ private:
     std::atomic<int> page_{0};
     std::atomic<int> page_size_{64};
     std::atomic<bool> visible_{false};
+    std::atomic<bool> common_{false};   // 各格统一量程
     std::atomic<float> tile_w_{160.0f}, tile_h_{110.0f};  // 界面上每格的实际像素
     std::thread bg_thread_;
     std::mutex bg_mtx_;

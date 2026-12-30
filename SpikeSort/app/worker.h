@@ -51,6 +51,10 @@ public:
 
     // 放电触发：满足条件时回调 true，条件消失且保持时间过后回调 false（在工作线程调用）。
     void set_burst_trigger(bool on, const BurstConfig& cfg, std::function<void(bool)> cb);
+    // 没开自动录时也一直按同样条件试算，只计数、不回调，用来帮人调条件。
+    void set_burst_preview(const BurstConfig& cfg);
+    int burst_qualified() const { return burst_qualified_; }   // 此刻达标的通道数
+    int burst_fires() const { return burst_fires_; }           // 设好条件以来会触发 / 已触发的次数
     SpikeLog& log() { return log_; }
 
 private:
@@ -87,6 +91,8 @@ private:
     bool trig_active_ = false;
     BurstTrigger trig_;
     std::function<void(bool)> trig_cb_;
+    std::atomic<int> burst_qualified_{0};
+    std::atomic<int> burst_fires_{0};
     SpikeLog log_;
 };
 

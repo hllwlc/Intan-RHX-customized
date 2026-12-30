@@ -1,12 +1,9 @@
-// Qt 逐通道视图（对应 Python HeatmapOverviewPanel + ChannelSpikePanel）：
-// 左侧通道活动热图（自适应网格/发放率上色/通道号+单元徽章/点击选通道）+ 筛选工具栏；
-// 右侧每通道一行（叠加波形 | PCA 特征散点 | 各 unit 波形小窗）。
+// 逐通道页：左边全通道热图选道，右边每道一行——连续波形、叠加波形、三维特征、单元清单，同一时刻对着看。
 #ifndef APP_ROW_VIEW_PANEL_H
 #define APP_ROW_VIEW_PANEL_H
 
-#include <QWidget>
 #include <QElapsedTimer>
-#include <map>
+#include <QWidget>
 #include <memory>
 #include <set>
 #include <string>
@@ -14,147 +11,108 @@
 
 #include "state_store.h"
 
+class QButtonGroup;
 class QLabel;
-class QLineEdit;
-class QPushButton;
 class QScrollArea;
-class QComboBox;
-class QHBoxLayout;
 class QVBoxLayout;
 
 namespace app {
+
+class Card;
+class FeaturePlot;
+class OverlayPlot;
+class ScopePlot;
+class UnitTable;
 
 class HeatmapCanvas : public QWidget {
     Q_OBJECT
 public:
     explicit HeatmapCanvas(std::shared_ptr<StateStore> state, QWidget* parent = nullptr);
+    void set_state(std::shared_ptr<StateStore> state) { state_ = std::move(state); }
     void refresh();
-    void set_active(const std::vector<int>& chans);
+    void set_active(const std::vector<int>& chans);  // 右侧正在显示的通道，描边标出
+
 signals:
     void channelClicked(int ch, bool shift);
+
 protected:
     void paintEvent(QPaintEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
+
 private:
     int channel_at(const QPoint& pos) const;
     std::shared_ptr<StateStore> state_;
+    std::set<int> active_;
     std::vector<float> rates_;
     std::vector<int> units_;
     std::vector<char> bad_;
     std::vector<std::string> names_;
     std::vector<QString> labels_;
-    std::set<int> active_;
-    int cols_ = 8, rows_ = 4;
+    int cols_ = 8, rows_ = 8;
 };
 
-// 行内叠加波形（绘制控件）
-class RowOverlay : public QWidget {
-    Q_OBJECT
-public:
-    explicit RowOverlay(QWidget* parent = nullptr);
-    void set_data(std::vector<LabeledWave> waves, float threshold);
-    void set_samples_per_ms(float v) { fs_per_ms_ = v; }
-protected:
-    void paintEvent(QPaintEvent* event) override;
-private:
-    std::vector<LabeledWave> waves_;
-    float threshold_ = -50.0f;
-    float fs_per_ms_ = 30.0f;
-};
-
-// 行内特征散点（绘制控件）
-class RowFeature : public QWidget {
-    Q_OBJECT
-public:
-    explicit RowFeature(QWidget* parent = nullptr);
-    void set_data(std::vector<LabeledWave> waves);
-protected:
-    void paintEvent(QPaintEvent* event) override;
-private:
-    std::vector<LabeledWave> waves_;
-};
-
-// 单个 unit 小窗（绘制控件）
-class RowUnitPane : public QWidget {
-    Q_OBJECT
-public:
-    explicit RowUnitPane(QWidget* parent = nullptr);
-    void set_data(int uid, int64_t count, std::vector<LabeledWave> waves, float threshold);
-protected:
-    void paintEvent(QPaintEvent* event) override;
-private:
-    int uid_ = 0;
-    int64_t count_ = 0;
-    std::vector<LabeledWave> waves_;
-    float threshold_ = -50.0f;
-};
-
-// 一行通道：头 + 叠加 | 特征 | unit 横向滚动区
 class ChannelRow : public QWidget {
     Q_OBJECT
 public:
-    explicit ChannelRow(std::shared_ptr<StateStore> state, QWidget* parent = nullptr);
-    void refresh(int ch, float threshold);
-private:
-    std::shared_ptr<StateStore> state_;
-    QLabel* header_;
-    RowOverlay* overlay_;
-    RowFeature* feature_;
-    QScrollArea* unit_scroll_;
-    QWidget* unit_container_;
-    QHBoxLayout* unit_layout_;
-    std::map<int, RowUnitPane*> panes_;
-};
+    explicit ChannelRow(QWidget* parent = nullptr);
+    void set_channel(int ch) { channel_ = ch; }
+    int channel() const { return channel_; }
+    void refresh(const StateStore& state);
 
-class ChannelRows : public QWidget {
-    Q_OBJECT
-public:
-    explicit ChannelRows(std::shared_ptr<StateStore> state, QWidget* parent = nullptr);
-    void refresh();
-    void set_channels(std::vector<int> chans);
-    void set_default_count(int n) { default_count_ = n; }
-    void set_threshold(float t) { threshold_ = t; }
+signals:
+    void channelSelected(int ch);
+    void channelActivated(int ch);
+
+protected:
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseDoubleClickEvent(QMouseEvent* event) override;
+
 private:
-    void rebuild();
-    std::shared_ptr<StateStore> state_;
-    QVBoxLayout* layout_;
-    std::vector<ChannelRow*> rows_;
-    std::vector<int> chans_;
-    int default_count_ = 32;
-    float threshold_ = -50.0f;
+    int channel_ = 0;
+    Card* card_;
+    ScopePlot* scope_;
+    OverlayPlot* overlay_;
+    FeaturePlot* feature_;
+    UnitTable* table_;
 };
 
 class RowViewPanel : public QWidget {
     Q_OBJECT
 public:
+    enum class Filter { First, Active, Sorted, Good, Starred, Picked };
     explicit RowViewPanel(std::shared_ptr<StateStore> state, QWidget* parent = nullptr);
+    void set_state(std::shared_ptr<StateStore> state);
+    void set_starred(std::vector<int> chans);
+    void set_filter(Filter f);
     void refresh();
-    void set_threshold(float t) { rows_->set_threshold(t); }
-private slots:
-    void on_top16();
-    void on_top32();
-    void on_sorted_only();
-    void on_reset();
-    void on_grid_changed(int index);
-    void on_heatmap_clicked(int ch, bool shift);
+    const std::vector<int>& shown() const { return shown_; }
+    QString hint() const;
+
+    static constexpr int kMaxRows = 24;
+
+signals:
+    void channelSelected(int ch);
+    void channelActivated(int ch);
+
 private:
+    void pick(int ch, bool only);
     void apply_filter();
+
     std::shared_ptr<StateStore> state_;
     HeatmapCanvas* heatmap_;
-    ChannelRows* rows_;
-    QLabel* title_;
-    QLabel* summary_;
+    Card* heat_card_;
+    QScrollArea* scroll_;
+    QWidget* host_;
+    QVBoxLayout* list_;
     QLabel* hint_;
-    QComboBox* grid_combo_;
-    int top_n_ = 0;
-    int grid_size_ = 32;
-    QElapsedTimer refresh_timer_;
-    int last_n_ = -1;
-    bool sorted_only_ = false;
-    bool click_select_ = false;
-    std::vector<int> clicked_channels_;
-    std::vector<int> shown_;
+    QLabel* empty_;
+    QButtonGroup* buttons_;
+    std::vector<ChannelRow*> rows_;
+    Filter filter_ = Filter::Active;
+    std::vector<int> picked_, starred_, shown_;
+    std::vector<std::string> names_;
+    QElapsedTimer timer_, rank_timer_;
 };
 
 }  // namespace app

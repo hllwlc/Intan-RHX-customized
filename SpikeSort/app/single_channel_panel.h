@@ -1,11 +1,9 @@
-// Qt 单通道视图（对应 Python TDTSnapsWorkbench）：左统计 + 连续波形条 +
-// 叠加波形/特征散点并排 + 底部 unit 行（横向滚动）。
+// 单通道页：左边统计，右边连续波形、叠加波形、三维特征，底部每个单元一张小卡（波形 + 自相关 + 质检）。
 #ifndef APP_SINGLE_CHANNEL_PANEL_H
 #define APP_SINGLE_CHANNEL_PANEL_H
 
+#include <QElapsedTimer>
 #include <QWidget>
-#include <QPixmap>
-#include <QPointF>
 #include <map>
 #include <memory>
 #include <string>
@@ -13,88 +11,58 @@
 
 #include "state_store.h"
 
-class QComboBox;
-class QLabel;
-class QScrollArea;
 class QHBoxLayout;
-class QFrame;
+class QLabel;
 
 namespace app {
 
-class TracePlot : public QWidget {
-    Q_OBJECT
-public:
-    explicit TracePlot(QWidget* parent = nullptr);
-    void set_trace(std::vector<float> trace, float threshold);
-protected:
-    void paintEvent(QPaintEvent* event) override;
-private:
-    std::vector<float> trace_;
-    float threshold_ = -50.0f;
-};
+class Card;
+class FeaturePlot;
+class OverlayPlot;
+class ScopePlot;
 
-class OverlayPlot : public QWidget {
+class UnitCard : public QWidget {
     Q_OBJECT
 public:
-    explicit OverlayPlot(QWidget* parent = nullptr);
-    void set_waves(std::vector<LabeledWave> waves);
-    void set_threshold(float t) { threshold_ = t; }
-    void set_samples_per_ms(float v) { fs_per_ms_ = v; }
-protected:
-    void paintEvent(QPaintEvent* event) override;
-private:
-    std::vector<LabeledWave> waves_;
-    float fs_per_ms_ = 30.0f;
-    float threshold_ = -50.0f;
-};
+    explicit UnitCard(QWidget* parent = nullptr);
+    void set_data(UnitSummary u, int64_t total, std::vector<LabeledWave> waves, std::vector<int> acg);
+    const UnitSummary& unit() const { return u_; }
 
-class FeaturePlot : public QWidget {
-    Q_OBJECT
-public:
-    explicit FeaturePlot(QWidget* parent = nullptr);
-    void set_waves(std::vector<LabeledWave> waves);
 protected:
     void paintEvent(QPaintEvent* event) override;
-    void mousePressEvent(QMouseEvent* event) override;
-    void mouseMoveEvent(QMouseEvent* event) override;
-    void mouseReleaseEvent(QMouseEvent* event) override;
-    void mouseDoubleClickEvent(QMouseEvent* event) override;
+
 private:
-    static constexpr float kYaw = 0.6f, kPitch = 0.45f;
-    float yaw_ = kYaw, pitch_ = kPitch;
-    QPointF last_;
+    UnitSummary u_;
+    int64_t total_ = 0;
     std::vector<LabeledWave> waves_;
+    std::vector<int> acg_;
 };
 
 class SingleChannelPanel : public QWidget {
     Q_OBJECT
 public:
     explicit SingleChannelPanel(std::shared_ptr<StateStore> state, QWidget* parent = nullptr);
+    void set_state(std::shared_ptr<StateStore> state) { state_ = std::move(state); mid_.invalidate(); }
     void refresh();
-    void set_threshold(float uv) { threshold_ = uv; }
     void set_channel(int ch);
-
-private slots:
-    void on_channel_changed(int index);
+    int channel() const { return channel_; }
+    FeaturePlot* feature() const { return feature_; }
 
 private:
-    void rebuild_unit_row();
-    void update_unit_box(int uid, const std::vector<LabeledWave>& ws, int64_t count, int64_t total);
+    void refresh_units();
 
-    struct UnitBox { QFrame* box; QLabel* wave; QLabel* stats; };
     std::shared_ptr<StateStore> state_;
-    QComboBox* channel_combo_;
-    TracePlot* trace_;
+    Card* stats_card_;
+    Card* scope_card_;
+    ScopePlot* scope_;
     OverlayPlot* overlay_;
     FeaturePlot* feature_;
-    QWidget* unit_container_;
-    QHBoxLayout* unit_layout_;
-    std::map<std::string, QLabel*> stat_values_;
-    std::map<int, UnitBox> unit_boxes_;
-    std::map<int, UnitSummary> quality_;
-    std::vector<std::string> names_;
+    QWidget* unit_host_;
+    QHBoxLayout* unit_row_;
+    std::map<std::string, QLabel*> values_;
+    std::map<int, UnitCard*> cards_;
     int channel_ = 0;
-    float threshold_ = -50.0f;
+    QElapsedTimer mid_;
 };
 
 }  // namespace app

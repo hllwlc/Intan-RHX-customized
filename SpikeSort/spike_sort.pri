@@ -19,6 +19,16 @@ SOURCES += \
     $$PWD/app/raster_panel.cpp \
     $$PWD/app/map_panel.cpp \
     $$PWD/app/worker.cpp \
+    $$PWD/app/analysis.cpp \
+    $$PWD/app/hud.cpp \
+    $$PWD/app/plots.cpp \
+    $$PWD/app/array_scene.cpp \
+    $$PWD/app/live_raster.cpp \
+    $$PWD/app/overview_panel.cpp \
+    $$PWD/app/unit_panel.cpp \
+    $$PWD/app/response_panel.cpp \
+    $$PWD/app/spectrum_panel.cpp \
+    $$PWD/app/report.cpp \
     $$PWD/app/multi_channel_panel.cpp \
     $$PWD/app/single_channel_panel.cpp \
     $$PWD/app/row_view_panel.cpp \
@@ -35,6 +45,17 @@ HEADERS += \
     $$PWD/core/include/sorter/thread_pool.h \
     $$PWD/app/block_source.h \
     $$PWD/app/state_store.h \
+    $$PWD/app/analysis.h \
+    $$PWD/app/hud.h \
+    $$PWD/app/settings.h \
+    $$PWD/app/plots.h \
+    $$PWD/app/array_scene.h \
+    $$PWD/app/live_raster.h \
+    $$PWD/app/overview_panel.h \
+    $$PWD/app/unit_panel.h \
+    $$PWD/app/response_panel.h \
+    $$PWD/app/spectrum_panel.h \
+    $$PWD/app/report.h \
     $$PWD/app/spike_log.h \
     $$PWD/app/burst_trigger.h \
     $$PWD/app/clock_unwrap.h \

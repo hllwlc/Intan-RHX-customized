@@ -115,7 +115,7 @@ void SaveToDiskThread::run()
                     if (!saveManager->openAllSaveFiles()) {
                         emit error(saveFileErrorMessage);
                         emit sendSetCommand("RunMode", "Stop");
-                        close();
+                        keepGoing = false;  // Go idle; ending the thread would leave ControllerInterface with a deleted object and crash the next run.
                         break;
                     } else {
                         isRecording = true;
@@ -147,7 +147,7 @@ void SaveToDiskThread::run()
                             if (!saveManager->openAllSaveFiles()) {
                                 emit error(saveFileErrorMessage);
                                 emit sendSetCommand("RunMode", "Stop");
-                                close();
+                                keepGoing = false;  // Go idle; ending the thread would leave ControllerInterface with a deleted object and crash the next run.
                                 break;
                             } else {
                                 isRecording = true;
@@ -242,7 +242,7 @@ void SaveToDiskThread::run()
                                     if (!saveManager->openAllSaveFiles()) {
                                         emit error(saveFileErrorMessage);
                                         emit sendSetCommand("RunMode", "Stop");
-                                        close();
+                                        keepGoing = false;  // Go idle; ending the thread would leave ControllerInterface with a deleted object and crash the next run.
                                         break;
                                     } else {
                                         totalSamplesInFile = 0;

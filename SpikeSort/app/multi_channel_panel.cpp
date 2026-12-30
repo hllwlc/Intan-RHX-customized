@@ -2,7 +2,10 @@
 #include "theme.h"
 
 #include <QHBoxLayout>
+#include <QCheckBox>
 #include <QComboBox>
+#include "hud.h"
+#include "plots.h"
 #include <QLabel>
 #include <QMouseEvent>
 #include <QPainter>
@@ -31,14 +34,17 @@ int waves_per_unit(int page_size) {
     return page_size <= 64 ? 30 : page_size <= 128 ? 15 : page_size <= 256 ? 8 : 4;
 }
 
-QImage render_tile(const std::vector<LabeledWave>& waves, int tw, int th, int header) {
+// fixed > 0 时各格用同一量程，幅值能互相比；quiet：最近 2 秒没放电，波形是旧的，画暗一些。
+QImage render_tile(const std::vector<LabeledWave>& waves, int tw, int th, int header, float fixed, bool quiet) {
     QImage img(tw, th, QImage::Format_RGB32);
-    img.fill(QColor("#0E0E0E"));  // 原版 tile 底色
+    img.fill(QColor(theme::BG_PLOT));
     if (waves.empty() || waves.front().waveform.size() < 2) return img;
     QPainter p(&img);
     float scale = 1.0f;
     for (const auto& w : waves)
         for (float v : w.waveform) scale = std::max(scale, std::fabs(v));
+    if (fixed > 0) scale = fixed;
+    const int dim = quiet ? 3 : 1;
     const float usable_w = tw - 4.0f, usable_h = th - header - 2.0f;
     const float center_y = header + usable_h * 0.5f, half_h = usable_h * 0.46f;
     const int step = std::max(1, static_cast<int>(waves.front().waveform.size() / std::max(8.0f, usable_w)));
@@ -47,14 +53,14 @@ QImage render_tile(const std::vector<LabeledWave>& waves, int tw, int th, int he
         QPolygonF poly;
         poly.reserve(n / step + 1);
         for (int i = 0; i < n; i += step)
-            poly << QPointF(2.0f + usable_w * i / float(n - 1), center_y - (w.waveform[i] / scale) * half_h);
+            poly << QPointF(2.0f + usable_w * i / float(n - 1), center_y - std::clamp(w.waveform[i] / scale, -1.05f, 1.05f) * half_h);
         p.drawPolyline(poly);
     };
-    p.setPen(QPen(QColor(210, 214, 220, 90), 1.0));  // 未归类：灰色底层
+    p.setPen(QPen(QColor(170, 190, 206, 95 / dim), 1.0));  // 未归类：灰色底层
     for (const auto& w : waves) if (w.unit_id <= 0) draw_wave(w);
     for (const auto& w : waves) {
         if (w.unit_id <= 0) continue;
-        QColor c = theme::unit_color(w.unit_id); c.setAlpha(200);
+        QColor c = theme::unit_color(w.unit_id); c.setAlpha(210 / dim);
         p.setPen(QPen(c, 1.0));
         draw_wave(w);
     }
@@ -83,6 +89,11 @@ int ChannelGrid::tile_at(const QPointF& pos) const {
     return i < static_cast<int>(tiles_.size()) ? i : -1;
 }
 
+void ChannelGrid::mousePressEvent(QMouseEvent* e) {
+    const int i = tile_at(e->position());
+    if (e->button() == Qt::LeftButton && i >= 0) emit channelSelected(tiles_[i].channel);
+}
+
 void ChannelGrid::mouseDoubleClickEvent(QMouseEvent* e) {
     const int i = tile_at(e->position());
     if (i >= 0) emit channelActivated(tiles_[i].channel);
@@ -93,7 +104,7 @@ void ChannelGrid::mouseMoveEvent(QMouseEvent* e) {
     setToolTip(i < 0 ? QString()
                      : tiles_[i].name + QStringLiteral(" · ") + tiles_[i].info +
                            (tiles_[i].bad ? QStringLiteral(" · 坏道") : QString()) +
-                           QStringLiteral("\n双击看单通道"));
+                           QStringLiteral("\n单击选中，双击看单通道"));
 }
 
 void ChannelGrid::paintEvent(QPaintEvent*) {
@@ -105,20 +116,26 @@ void ChannelGrid::paintEvent(QPaintEvent*) {
         return;
     }
     const double tw = (width() - 2.0 * kMargin) / cols_, th = (height() - 2.0 * kMargin) / rows_;
-    QFont f("Microsoft YaHei");
-    f.setPixelSize(tw >= 90 ? 12 : tw >= 45 ? 10 : 8);
-    p.setFont(f);
+    p.setFont(theme::num_font(tw >= 90 ? 12 : tw >= 45 ? 10 : 8, false));
     const bool label = tw >= 34 && th >= 20;
     for (int i = 0; i < static_cast<int>(tiles_.size()); ++i) {
         const Tile& t = tiles_[i];
         const QRectF r(kMargin + (i % cols_) * tw, kMargin + (i / cols_) * th, tw, th);
         p.drawImage(r, t.image);
-        p.setPen(QColor("#4C4C4C"));
+        p.setPen(QColor(theme::GRID));
         p.setBrush(Qt::NoBrush);
         p.drawRect(r);
+        if (t.port_start && i > 0) {  // 换端口的地方加一段亮线
+            p.setPen(QPen(QColor(110, 180, 200, 190), 2));
+            p.drawLine(r.topLeft(), r.bottomLeft());
+        }
         if (t.bad) {  // 坏道：灰斜线
-            p.setPen(QColor("#9A9A9A"));
+            p.setPen(QColor("#8b9aa8"));
             p.drawLine(r.topLeft(), r.bottomRight());
+        }
+        if (t.channel == selected_) {
+            p.setPen(QPen(QColor(theme::ACCENT_PRIMARY), 2));
+            p.drawRect(r.adjusted(1, 1, -1, -1));
         }
         if (!label) continue;
         p.setPen(QColor(theme::PLOT_FG));
@@ -129,29 +146,18 @@ void ChannelGrid::paintEvent(QPaintEvent*) {
 
 MultiChannelPanel::MultiChannelPanel(std::shared_ptr<StateStore> state, QWidget* parent)
     : QWidget(parent), state_(std::move(state)) {
-    setStyleSheet(QString(
-        "QWidget { background-color: %1; color: %2; }"
-        "QLabel { background: transparent; color: %2; }"
-        "QToolTip { color: #000000; background-color: #F5F5F5; border: 1px solid #ADADAD; padding: 3px 5px; }")
-        .arg(theme::BG_PLOT, theme::PLOT_FG));
     auto* root = new QVBoxLayout(this);
-    root->setContentsMargins(0, 0, 0, 0);
+    root->setContentsMargins(10, 8, 10, 8);
     root->setSpacing(0);
 
     auto* splitter = new QSplitter(Qt::Horizontal, this);
 
     // 左侧：全通道统计
-    auto* stats_panel = new QWidget(splitter);
-    stats_panel->setMinimumWidth(200);
-    stats_panel->setMaximumWidth(320);
-    stats_panel->setStyleSheet(QString("background-color:%1;").arg(theme::BG_PLOT));
-    auto* stats_layout = new QVBoxLayout(stats_panel);
-    stats_layout->setContentsMargins(10, 10, 10, 10);
-    stats_layout->setSpacing(2);
-    auto* title = new QLabel(QStringLiteral("全通道统计"), stats_panel);
-    title->setStyleSheet(QString("color:%1; font-size:15px; font-weight:600;").arg(theme::PLOT_MUTED));
-    stats_layout->addWidget(title);
-    stats_layout->addSpacing(6);
+    auto* stats_panel = new Card(QStringLiteral("全部通道"), splitter);
+    stats_panel->setMinimumWidth(190);
+    stats_panel->setMaximumWidth(260);
+    QVBoxLayout* stats_layout = stats_panel->body();
+    stats_layout->setSpacing(1);
     const std::vector<std::pair<std::string, QString>> specs = {
         {"total_channels", QStringLiteral("通道总数")},
         {"valid_channels", QStringLiteral("有效通道数")},
@@ -160,20 +166,21 @@ MultiChannelPanel::MultiChannelPanel(std::shared_ptr<StateStore> state, QWidget*
         {"units", QStringLiteral("单元（合格 / 暂定 / 全部）")},
         {"total_spikes", QStringLiteral("Spike 总数（好道 / 全部）")},
         {"good_rate", QStringLiteral("好道平均发放率")},
-        {"global_noise", QStringLiteral("全局噪声水平")},
-        {"global_amplitude", QStringLiteral("全局信号幅值水平")},
-        {"global_rms", QStringLiteral("全局 RMS")},
-        {"global_snr", QStringLiteral("全局信噪比")},
+        {"global_noise", QStringLiteral("噪声 σ（中位数）")},
+        {"global_amplitude", QStringLiteral("波形幅值 99 分位（中位数）")},
+        {"global_rms", QStringLiteral("RMS（中位数）")},
+        {"global_snr", QStringLiteral("单元信噪比（中位数）")},
     };
     for (const auto& kv : specs) {
         auto* name = new QLabel(kv.second, stats_panel);
         name->setWordWrap(true);
-        name->setStyleSheet(QString("color:%1; font-size:13px;").arg(theme::PLOT_MUTED));
+        name->setStyleSheet(QString("color:%1; font-size:12px;").arg(theme::PLOT_MUTED));
         bool is_measure = (kv.first == "global_noise" || kv.first == "global_amplitude" ||
                            kv.first == "global_rms" || kv.first == "global_snr" || kv.first == "good_rate");
         auto* value = new QLabel(is_measure ? QStringLiteral("—") : QStringLiteral("0"), stats_panel);
         value->setWordWrap(true);
-        value->setStyleSheet(QString("color:%1; font-size:17px; font-weight:600;").arg(theme::PLOT_FG));
+        value->setFont(theme::num_font(17));
+        value->setStyleSheet(QString("color:%1; font-size:17px;").arg("#eaf4fd"));
         stats_layout->addWidget(name);
         stats_layout->addWidget(value);
         stats_layout->addSpacing(4);
@@ -185,7 +192,7 @@ MultiChannelPanel::MultiChannelPanel(std::shared_ptr<StateStore> state, QWidget*
         {"global_noise", QStringLiteral("好道噪声 σ（1.4826×MAD，与检波阈值同一口径）的中位数")},
         {"global_amplitude", QStringLiteral("有效通道 |波形| 的 99 分位幅值取中位数")},
         {"global_rms", QStringLiteral("有效通道波形均方根 RMS=sqrt(mean(x²)) 的中位数")},
-        {"global_snr", QStringLiteral("有效通道信噪比 SNR=波形幅值/噪声σ 的中位数")},
+        {"global_snr", QStringLiteral("好道上放电满 50 次的单元，|平均波谷| ÷ 噪声 σ，取中位数")},
         {"valid_channels", QStringLiteral("有数据且不是坏道的通道")},
         {"abnormal_channels", QStringLiteral("坏道：噪声 σ 超过中位数 3 倍、低于 1/4 或接近 0。不进平均值和活跃排名")},
         {"units", QStringLiteral("合格 = 信噪比 ≥ 4、不贴近阈值、2 毫秒内的短间隔不超过随机期望的一半。\n暂定 = 波形清楚、没有短间隔，但放电还少，等久一点才能定。\n单元是软件分出的波形组，不等于神经元个数")},
@@ -201,10 +208,11 @@ MultiChannelPanel::MultiChannelPanel(std::shared_ptr<StateStore> state, QWidget*
     // 右侧：分页网格
     auto* right = new QWidget(splitter);
     auto* right_layout = new QVBoxLayout(right);
-    right_layout->setContentsMargins(0, 0, 0, 0);
+    right_layout->setContentsMargins(8, 0, 0, 0);
     right_layout->setSpacing(4);
     grid_ = new ChannelGrid(right);
     right_layout->addWidget(grid_, 1);
+    connect(grid_, &ChannelGrid::channelSelected, this, &MultiChannelPanel::channelSelected);
     connect(grid_, &ChannelGrid::channelActivated, this, &MultiChannelPanel::channelActivated);
     auto* bar = new QHBoxLayout();
     bar->setSpacing(8);
@@ -212,18 +220,11 @@ MultiChannelPanel::MultiChannelPanel(std::shared_ptr<StateStore> state, QWidget*
     page_label_->setStyleSheet(QString("color:%1; font-size:12px;").arg(theme::PLOT_MUTED));
     prev_btn_ = new QPushButton(QStringLiteral("◀ 上一页"), right);
     next_btn_ = new QPushButton(QStringLiteral("下一页 ▶"), right);
-    for (auto* b : {prev_btn_, next_btn_})
-        b->setStyleSheet(QString("color:%1; background:#1e1e1e; border:1px solid #444;"
-                                 " border-radius:3px; padding:3px 10px; font-size:12px;")
-                             .arg(theme::PLOT_FG));
     connect(prev_btn_, &QPushButton::clicked, this, &MultiChannelPanel::prev_page);
     connect(next_btn_, &QPushButton::clicked, this, &MultiChannelPanel::next_page);
     auto* size_label = new QLabel(QStringLiteral("每页"), right);
     size_label->setStyleSheet(QString("color:%1; font-size:12px;").arg(theme::PLOT_MUTED));
     size_combo_ = new QComboBox(right);
-    theme::apply_native_combo_style(size_combo_);
-    size_combo_->setStyleSheet("QComboBox{background-color:#F5F5F5;color:#000000;border:1px solid #ADADAD;padding:2px 8px;}"
-                               "QComboBox QAbstractItemView{background-color:#F5F5F5;color:#000000;}");
     for (int n : {32, 64, 128, 256, 512, 1024})
         size_combo_->addItem(QStringLiteral("%1 道").arg(n), n);
     size_combo_->setCurrentIndex(1);
@@ -234,6 +235,13 @@ MultiChannelPanel::MultiChannelPanel(std::shared_ptr<StateStore> state, QWidget*
     });
     bar->addWidget(size_label);
     bar->addWidget(size_combo_);
+    common_check_ = new QCheckBox(QStringLiteral("各格同一量程"), right);
+    common_check_->setToolTip(QStringLiteral("不勾：每格按自己的最大值撑满，看形状；勾上：所有格用同一量程，能比较幅值大小"));
+    connect(common_check_, &QCheckBox::toggled, this, [this](bool on) { common_ = on; });
+    bar->addWidget(common_check_);
+    auto* hint = new QLabel(QStringLiteral("暗的波形 = 最近 2 秒没再放电"), right);
+    hint->setStyleSheet(QString("color:%1; font-size:11px;").arg(theme::PLOT_MUTED));
+    bar->addWidget(hint);
     bar->addStretch(1);
     bar->addWidget(page_label_);
     bar->addWidget(prev_btn_);
@@ -253,6 +261,22 @@ MultiChannelPanel::MultiChannelPanel(std::shared_ptr<StateStore> state, QWidget*
 MultiChannelPanel::~MultiChannelPanel() {
     bg_stop_ = true;
     if (bg_thread_.joinable()) bg_thread_.join();
+}
+
+std::shared_ptr<StateStore> MultiChannelPanel::store() {
+    std::lock_guard<std::mutex> lk(bg_mtx_);
+    return state_;
+}
+
+void MultiChannelPanel::set_state(std::shared_ptr<StateStore> state) {
+    std::lock_guard<std::mutex> lk(bg_mtx_);
+    state_ = std::move(state);
+    bg_has_new_ = false;
+}
+
+void MultiChannelPanel::set_channel(int ch) {
+    grid_->set_selected(ch);
+    if (ch / page_size_ != page_) page_ = ch / page_size_;  // 从别处选了不在这一页的通道，翻过去
 }
 
 int MultiChannelPanel::total_pages() const {
@@ -282,8 +306,9 @@ void MultiChannelPanel::bg_loop() {
 
 MultiChannelPanel::BgResult MultiChannelPanel::compute_frame() {
     BgResult r;
-    r.stats = state_->compute_stats();
-    const auto info = state_->briefs();
+    const auto st = store();
+    r.stats = st->compute_stats();
+    const auto info = st->briefs();
     const int size = page_size_, total = static_cast<int>(info.size());
     const int pages = std::max(1, (total + size - 1) / size);
     const int page = std::clamp(page_.load(), 0, pages - 1);
@@ -291,12 +316,30 @@ MultiChannelPanel::BgResult MultiChannelPanel::compute_frame() {
     grid_shape(std::min(size, std::max(1, total)), r.cols, r.rows);
     const int tw = std::clamp(static_cast<int>(tile_w_), 16, 260), th = std::clamp(static_cast<int>(tile_h_), 12, 200);
     const int header = (tw >= 34 && th >= 20) ? (tw >= 90 ? 16 : 12) : 0;
-    for (int ch = start; ch < end && !bg_stop_; ++ch) {
+    std::vector<std::vector<LabeledWave>> waves;
+    float fixed = 0.0f;
+    for (int ch = start; ch < end && !bg_stop_; ++ch) waves.push_back(st->channel_all_unit_waveforms(ch, waves_per_unit(size)));
+    if (common_) {  // 取各道最大幅值的 95% 分位，一两道伪迹不把其他格压扁
+        std::vector<float> top;
+        for (size_t i = 0; i < waves.size(); ++i) {
+            float m = 0;
+            for (const auto& w : waves[i]) for (float v : w.waveform) m = std::max(m, std::fabs(v));
+            if (m > 0 && !info[start + i].bad) top.push_back(m);
+        }
+        if (!top.empty()) {
+            const size_t k = static_cast<size_t>(0.95 * (top.size() - 1));
+            std::nth_element(top.begin(), top.begin() + k, top.end());
+            fixed = std::max(30.0f, top[k]);
+        }
+    }
+    auto port = [](const std::string& n) { return n.substr(0, n.find('-')); };
+    for (int ch = start; ch < start + static_cast<int>(waves.size()) && !bg_stop_; ++ch) {
         ChannelGrid::Tile t;
-        t.image = render_tile(state_->channel_all_unit_waveforms(ch, waves_per_unit(size)), tw, th, header);
+        t.image = render_tile(waves[ch - start], tw, th, header, fixed, info[ch].rate <= 0);
+        t.port_start = ch > 0 && port(info[ch].name) != port(info[ch - 1].name);
         t.channel = ch;
         t.name = QString::fromStdString(info[ch].name);
-        t.info = QStringLiteral("%1Hz U%2").arg(info[ch].rate, 0, 'f', info[ch].rate < 100 ? 1 : 0).arg(info[ch].units);
+        t.info = QStringLiteral("%1Hz %2单元").arg(info[ch].rate, 0, 'f', info[ch].rate < 100 ? 1 : 0).arg(info[ch].units);
         t.bad = info[ch].bad;
         r.tiles.push_back(std::move(t));
     }
@@ -321,9 +364,11 @@ void MultiChannelPanel::blit_result(BgResult& r) {
     stat_values_["global_amplitude"]->setText(QString("%1 µV").arg(r.stats.global_amplitude, 0, 'f', 1));
     stat_values_["global_rms"]->setText(QString("%1 µV").arg(r.stats.global_rms, 0, 'f', 1));
     stat_values_["global_snr"]->setText(QString("%1").arg(r.stats.global_snr, 0, 'f', 2));
-    page_label_->setText(QStringLiteral("第 %1 / %2 页 · %3 至 %4").arg(r.page + 1).arg(r.pages).arg(first, last));
+    page_label_->setText((r.pages > 1 ? QStringLiteral("第 %1 / %2 页 · ").arg(r.page + 1).arg(r.pages) : QString()) + QStringLiteral("%1 至 %2").arg(first, last));
     prev_btn_->setEnabled(r.page > 0);
     next_btn_->setEnabled(r.page < r.pages - 1);
+    prev_btn_->setVisible(r.pages > 1);
+    next_btn_->setVisible(r.pages > 1);
 }
 
 void MultiChannelPanel::refresh() {

@@ -38,7 +38,7 @@ void SorterDataThread::refreshLayout() {
             if (ch->getSignalType() != AmplifierSignal) continue;
             const std::string name = ch->getNativeNameString();
             const GpuWaveformAddress addr = fifo_->getGpuWaveformAddress(name + "|HIGH");
-            if (addr.waveformIndex >= 0) plan.push_back({static_cast<int>(names.size()), addr});
+            if (addr.waveformIndex >= 0) plan.push_back({static_cast<int>(names.size()), addr, fifo_->getGpuWaveformAddress(name + "|WIDE")});
             names.push_back(name);
         }
     }
@@ -47,6 +47,7 @@ void SorterDataThread::refreshLayout() {
         std::lock_guard<std::mutex> lk(planMtx_);
         ampNames_ = std::move(names);
         plan_ = std::move(plan);
+        digitalIn_ = fifo_->getDigitalWaveformPointer("DIGITAL-IN-WORD");
         numChannels_.store(static_cast<int>(ampNames_.size()));
     }
     layoutVersion_.fetch_add(1);
@@ -112,6 +113,15 @@ void SorterDataThread::run() {
                 float* row = blk.row(static_cast<int>(c));
                 for (int i = 0; i < n; ++i)
                     row[i] = (static_cast<float>(tmp[i]) - 32768.0f) * 0.195f;
+                if (plan_[c].channelIndex != focus_.load() || plan_[c].wide.waveformIndex < 0) continue;
+                fifo_->copyGpuAmplifierDataRaw(WaveformFifo::ReaderSorter, tmp.data(), plan_[c].wide, 0, n);
+                blk.wide_channel = plan_[c].channelIndex;
+                blk.wide_uv.resize(n);
+                for (int i = 0; i < n; ++i) blk.wide_uv[i] = (static_cast<float>(tmp[i]) - 32768.0f) * 0.195f;
+            }
+            if (digitalIn_) {
+                blk.digital_in.resize(n);
+                fifo_->copyDigitalData(WaveformFifo::ReaderSorter, blk.digital_in.data(), digitalIn_, 0, n);
             }
         }
         // 停采时 RHX 主线程会同时推进各读者游标；首尾时间戳对不上说明这一块不完整，丢掉。

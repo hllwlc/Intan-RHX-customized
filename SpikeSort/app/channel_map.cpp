@@ -79,4 +79,24 @@ const ChannelPos* ChannelMap::find(const std::string& name) const {
     return it == pos_.end() ? nullptr : &it->second;
 }
 
+PortLayout port_layout(const std::vector<std::string>& names) {
+    PortLayout out;
+    out.pos.resize(names.size());
+    std::map<std::string, std::vector<size_t>> ports;
+    for (size_t i = 0; i < names.size(); ++i) ports[names[i].substr(0, names[i].find('-'))].push_back(i);
+    size_t largest = 0;
+    for (const auto& g : ports) largest = std::max(largest, g.second.size());
+    const size_t cols = largest <= 32 ? 8 : 16, rows = (largest + cols - 1) / cols;
+    const size_t per_row = std::clamp<size_t>(ports.size(), 1, 4);
+    size_t k = 0;
+    for (const auto& g : ports) {
+        const double x0 = static_cast<double>(k % per_row) * (cols + 1.6), y0 = static_cast<double>(k / per_row) * (rows + 1.8);
+        out.boards.push_back({g.first, x0 - 0.8, y0 - 0.8, cols + 0.6, rows + 0.6});
+        for (size_t i = 0; i < g.second.size(); ++i)
+            out.pos[g.second[i]] = {x0 + static_cast<double>(i % cols), y0 + static_cast<double>(i / cols)};
+        ++k;
+    }
+    return out;
+}
+
 }  // namespace app

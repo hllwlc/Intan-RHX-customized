@@ -7,10 +7,6 @@
 
 namespace app {
 
-namespace {
-constexpr int64_t kGapSlack = 256;  // 块粒度与检波延迟造成的正常偏差
-}
-
 bool SpikeLog::start(std::FILE* file, std::vector<std::string> names, double sample_rate) {
     stop();
     if (!file) return false;
@@ -54,24 +50,24 @@ void SpikeLog::label_segment(int segment, const std::string& text) {
     labels_[segment] = text;
 }
 
-void SpikeLog::note_exposure(int segment, int64_t samples) {
+void SpikeLog::note_exposure(int segment, int64_t samples, int block_len) {
     if (!active_) return;
     std::lock_guard<std::mutex> lk(mtx_);
-    exposure_[segment] = samples;
+    const auto it = exposure_.try_emplace(segment, samples - block_len, samples).first;
+    it->second.second = samples;
 }
 
 void SpikeLog::tally(const SpikeRow& r) {
     Tally& t = tally_[{r.segment, r.channel, r.unit}];
-    // 时间差明显大于这期间实际分选的样本数，说明中间丢了块，不跨缺口算间隔。
     const int64_t dt = r.timestamp - t.last;
-    if (t.count > 0 && t.run == r.run && dt > 0 && dt - (r.exposure - t.exposure_last) <= kGapSlack) {
+    if (t.count > 0 && t.span == r.span && dt > 0) {  // 与界面同一规则：不跨断点
         ++t.pairs;
         if (dt < static_cast<int64_t>(0.002 * fs_)) ++t.brief;
     }
     if (t.count == 0) { t.first = r.timestamp; t.exposure_first = r.exposure; }
     t.exposure_last = r.exposure;
     t.last = r.timestamp;
-    t.run = r.run;
+    t.span = r.span;
     ++t.count;
     t.peak += r.peak_uv;
     t.sigma += r.sigma_uv;
@@ -93,9 +89,12 @@ bool SpikeLog::write_summary(std::FILE* file) const {
         e.snr = sigma > 1e-6 ? static_cast<float>(std::fabs(t.peak / n) / sigma) : 0.0f;
         e.threshold_sigmas = sigma > 1e-6 ? static_cast<float>(std::fabs(t.threshold / n) / sigma) : 0.0f;
         // 与界面同一口径：从首峰到本段结束实际分选过的时长，静默计入、丢块不计。
+        // 未归类（0 号）不是一个单元，没有「首次出现」一说，按整个导出时段算。
         const auto total = exposure_.find(segment);
-        const double seconds = ((total == exposure_.end() ? t.exposure_last : total->second) - t.exposure_first) / fs_;
-        e.rate_hz = seconds > 0.1 ? static_cast<float>((t.count - 1) / seconds) : 0.0f;
+        const int64_t end = total == exposure_.end() ? t.exposure_last : total->second.second;
+        const int64_t begin = unit > 0 || total == exposure_.end() ? t.exposure_first : total->second.first;
+        const double seconds = (end - begin) / fs_;
+        e.rate_hz = seconds > 0.1 ? static_cast<float>((unit > 0 ? t.count - 1 : t.count) / seconds) : 0.0f;
         e.isi_pairs = t.pairs;
         e.isi_short = t.brief;
         float ratio = -1.0f;

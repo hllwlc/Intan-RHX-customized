@@ -5,6 +5,7 @@
 
 #include <map>
 #include <string>
+#include <vector>
 
 namespace app {
 
@@ -22,6 +23,14 @@ public:
 private:
     std::map<std::string, ChannelPos> pos_;  // 键为大写原生名
 };
+
+// 没有构型表时的排法：每个端口一块板，板内每行 8 或 16 个，一行最多四块板。y 向下。
+struct PortLayout {
+    struct Board { std::string name; double x, y, w, h; };
+    std::vector<ChannelPos> pos;  // 与通道同序
+    std::vector<Board> boards;
+};
+PortLayout port_layout(const std::vector<std::string>& names);
 
 }  // namespace app
 
