@@ -50,6 +50,7 @@ void ArrayScene::prepare_sprites() {
     }
 }
 
+void ArrayScene::set_top_view() { yaw_ = 0; pitch_ = 1.5f; zoom_ = 1.0f; update_fit(-1); update(); }
 void ArrayScene::reset_view() { yaw_ = kYaw; pitch_ = home_pitch(); zoom_ = 1.0f; update_fit(-1); update(); }
 
 void ArrayScene::set_channels(const std::vector<std::string>& names, const ChannelMap& map) {
@@ -400,6 +401,10 @@ void ArrayScene::paintEvent(QPaintEvent*) {
                                 : QFontMetricsF(big).horizontalAdvance(a) + 12;
         const double h = strong ? 38 : 18;
         QPointF at = s.top + QPointF(strong ? 26 : 12, strong ? -52 : -26);
+        if (strong && deep_) {  // 立体构型的触点前后成串，信息框放到整串右边，用线连过去
+            for (const auto& q : sites_) at.setX(std::max(at.x(), q.top.x() + 34));
+            at.setY(s.top.y() - h);
+        }
         at.setX(std::clamp(at.x(), 6.0, width() - w - 6.0));
         at.setY(std::clamp(at.y(), 30.0, height() - h - 30.0));
         const QRectF box(at, QSizeF(w, h));

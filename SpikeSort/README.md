@@ -95,12 +95,14 @@ SorterModuleWindow QTimer(40ms，关窗即停) → 仅刷新当前页 → 面板
 - **不要在本模块用 `exec()` 或 `QMessageBox::information()` 这类阻塞对话框。** RHX 的采集循环跑在界面线程，
   对话框开着约 15 秒缓冲区就会满，RHX 会自动停录。一律用非模态的 `show()`，
   这样也不会挡住主窗口的停止按钮。
+- 提示条浮在页面下沿，不进版面，否则按钮会跟着挪位置。
 - 停采后要马上重新开始的（例如采集中点「放电自动录」），等 `ControllerInterface::haveStopped`，不要只看 `state->running`。
 
 ### 数字口径
 - 时间一律用样本时钟；「本段」= 上次清除数据或换算法以来，换算法会开新段，新旧单元编号不混计。
 - 发放率分母是真正分选过的时长（扣掉丢块）；单元的分母从它首次出现算起。
 - 每段连续数据有一个编号（`span`），丢块或重新采集后加一；间隔、自相关、波形、宽带频谱都不跨段。
+- 触发和数据块都带采集轮次（`run`）：重新采集后时间戳从零算起，上一轮迟到的触发一律不认。
 - 发放率历史里 −1 是没有数据，0 是没有放电。
 - 刺激响应：触发时刻落在格线上，窗口两头取整格；全通道图和单通道图共用 `response_bin()`。「有响应」用条件二项检验（给定基线与该格的总峰数）乘以比较的格数，低于 1% 才说。
 - 触发录制的 `.rhd` 以触发时刻为 0，与事件 CSV 差一个每段不同的固定值，记在 `*_录音对照.csv`。
@@ -119,9 +121,12 @@ SorterModuleWindow QTimer(40ms，关窗即停) → 仅刷新当前页 → 面板
 | `IntanRHX.pro` | `include($$PWD/SpikeSort/spike_sort.pri)` | 把文件夹源码编进工程 |
 | `Engine/Processing/waveformfifo.h` | enum 增 `ReaderSorter` | 注册新 reader（数组按 `NumberOfReaders` 自动扩缩） |
 | `Engine/Processing/controllerinterface.h` | `getWaveformFifo()` 公有 accessor | 读线程访问私有 `waveformFifo` |
-| `Engine/Processing/waveformfifo.{h,cpp}` | `sorterReaderMutex`；`pauseBuffer()` 只在申请成功后释放 | 停采、重扫时不和分选读线程抢同一段缓冲 |
-| `Engine/Processing/systemstate.h`、`sortertriggerqueue.h` | `sorterTriggerArmed`、`sorterTriggers`；录音状态改为 `std::atomic` | 放电触发带时间戳传给写盘线程 |
-| `Engine/Processing/commandparser.cpp` | `stop` 时清掉放电触发 | 停止后马上重新采集也不会串用 |
+| `Engine/Processing/waveformfifo.{h,cpp}` | `sorterReaderMutex`；`getRunNumber()`；`pauseBuffer()` 只在申请成功后释放 | 停采、重扫时不和分选读线程抢同一段缓冲；分得清数据是哪一轮采集的 |
+| `Engine/Processing/systemstate.h`、`sortertriggerqueue.h` | `sorterTriggerArmed`、`sorterTriggers`、`controllerBusy`、`closing`；运行和录音状态改为 `std::atomic` | 放电触发带时间戳和轮次传给写盘线程；标出「已按停止、还在写最后的数据」 |
+| `Engine/Processing/commandparser.{h,cpp}` | 三个入口先问 `defer()` | 收尾期间到达的命令排成一队，写完后按次序执行；停止会清掉排队的启动；手动刺激触发从不排队 |
+| `Engine/Processing/controllerinterface.{h,cpp}` | `controllerBusy`、`becameIdle()`；停采时先让波形线程处理完已收到的数据 | 停稳之前不会重新开始或重扫 |
+| `Engine/Threads/waveformprocessorthread.{h,cpp}` | 原子状态 `Stopped / Running / Finishing` | 电脑慢时，已收到的最后几秒也进录音；缓冲一直满时不会卡住停止 |
+| `Engine/Processing/SaveManagers/savemanager.{h,cpp}` 等 | 文件名已存在就往后挪一秒 | 同一秒里两段录音不会互相覆盖 |
 | `Engine/Processing/SaveManagers/savefile.{h,cpp}` | 记录写盘、重开文件是否失败；指针和计数都有初值 | 盘写满或断开时能发现，且不越界 |
 | `Engine/Processing/SaveManagers/fileper*.cpp` | 文件头对象写完就释放 | 原来每次录音漏一份 |
 | `Engine/Threads/savetodiskthread.{h,cpp}` | 见下 | 录音安全 |
@@ -134,11 +139,12 @@ SorterModuleWindow QTimer(40ms，关窗即停) → 仅刷新当前页 → 面板
 - 写盘失败就停录并弹出说明；关闭文件时最后一次写入也检查。
 - 收到停止后先把缓冲里已有的数据写完再关文件。原版直接关，盘慢时会少录最后一段。
 - 打不开存盘位置时线程转为空闲。原版会结束线程、留下悬空指针，下一次 Run 就崩。
-- 启停用一个三态标志，写完、关完文件才算停下。
+- 启停用一个三态标志，写完、关完文件才算停下。是否在触发中由写盘线程自己记，不受停止命令影响：停采时排队的放电仍各成一个文件。
+- 触发可以晚到：队列给出真实时刻，预录从缓冲历史里往前取。
 - 状态栏加「磁盘剩余、约还能录几分钟」，并用 `diskSpace` 信号告诉本模块。
 
 深色主题（`GUI/rhxtheme.*`、图标、`main.cpp`）也来自 `feat/qt-60-spike-theme`。`Engine` 与 `GUI` 其余部分未改：
-`controllerinterface.cpp` 只加一行（停采时把写盘线程的报错送到界面）。窗口由模块单例持有，
+窗口由模块单例持有，
 读线程靠 `requestReadNewData` 返回值感知运行/停止，RHX 的 `resetBuffer/pauseBuffer` 泛型遍历自动覆盖新 reader。
 
 ## 4. 构建

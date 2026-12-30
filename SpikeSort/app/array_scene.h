@@ -30,7 +30,7 @@ public:
     void set_orbit(bool on) { orbit_ = on; clock_.restart(); }
     bool orbit() const { return orbit_; }
     void reset_view();
-    void set_top_view() { yaw_ = 0; pitch_ = 1.5f; update(); }
+    void set_top_view();
 
     float yaw() const { return yaw_; }
     int site_at(const QPointF& pos) const;

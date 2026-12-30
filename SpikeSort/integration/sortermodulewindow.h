@@ -72,6 +72,7 @@ public:
     void onSaveError(const QString& html);  // RHX 会弹自己的框，这里在本窗口也留一条，全屏时不会漏看
 
 protected:
+    void resizeEvent(QResizeEvent* e) override;
     void closeEvent(QCloseEvent* event) override;
 
 private slots:
@@ -124,6 +125,7 @@ private:
     // 输出
     void notify(const QString& title, const QString& text);  // 不阻塞的提示框
     enum class Topic { Other, Frozen, PickFile, Behind, Threshold, Search, Buffer };
+    void placeNotice();
     void dropNotice(Topic topic);  // 那件事已经过去了，收起对应的提示
     void say(const QString& text, bool warn = false, int seconds = 0, Topic topic = Topic::Other);        // 顶栏下方的提示条，几秒后自己收起
     void startLog(const QString& path);

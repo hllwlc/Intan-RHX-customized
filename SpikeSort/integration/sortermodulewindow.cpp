@@ -352,6 +352,7 @@ void SorterModuleWindow::setupUi() {
     nh->setContentsMargins(12, 5, 12, 5);
     notice_text_ = new QLabel(notice_);
     notice_text_->setTextFormat(Qt::RichText);
+    notice_text_->setWordWrap(true);
     connect(notice_text_, &QLabel::linkActivated, this, [](const QString& link) { QDesktopServices::openUrl(QUrl(link)); });
     nh->addWidget(notice_text_, 1);
     auto* shut = new QToolButton(notice_);
@@ -364,7 +365,6 @@ void SorterModuleWindow::setupUi() {
     notice_timer_ = new QTimer(this);
     notice_timer_->setSingleShot(true);
     connect(notice_timer_, &QTimer::timeout, notice_, &QWidget::hide);
-    pad->addWidget(notice_);
     pad->addWidget(settings_);
     column->addLayout(pad);
 
@@ -822,12 +822,30 @@ void SorterModuleWindow::dropNotice(Topic topic) {
     topic_ = Topic::Other;
 }
 
+// 提示条浮在页面下沿，不占版面：它出现和消失时，按钮和图都不会跟着挪位置。
+void SorterModuleWindow::placeNotice() {
+    const QRect area(pages_->mapTo(centralWidget(), QPoint(0, 0)), pages_->size());
+    const int most = std::max(320, area.width() - 60);
+    notice_text_->setWordWrap(false);
+    const int width = std::min(most, notice_->sizeHint().width() + 8);
+    notice_text_->setWordWrap(true);
+    const int height = std::max(notice_->sizeHint().height(), notice_->layout()->totalHeightForWidth(width));
+    notice_->setGeometry(area.center().x() - width / 2, area.bottom() - height - 14, width, height);
+}
+
+void SorterModuleWindow::resizeEvent(QResizeEvent* e) {
+    QMainWindow::resizeEvent(e);
+    QTimer::singleShot(0, this, [this] { if (notice_->isVisible()) placeNotice(); });  // 等版面排好
+}
+
 void SorterModuleWindow::say(const QString& text, bool warn, int seconds, Topic topic) {
     topic_ = topic;
     notice_->setStyleSheet(QString("QFrame#Notice{background:%1;border:1px solid %2;border-radius:5px;}")
                                .arg(warn ? "#33291a" : "#12313a", warn ? app::theme::ACCENT_AMBER : "#2f7f80"));
     notice_text_->setText((warn ? QStringLiteral("△　") : QStringLiteral("ⓘ　")) + text);
+    placeNotice();
     notice_->show();
+    notice_->raise();
     notice_timer_->start(1000 * (seconds > 0 ? seconds : warn ? 12 : 8));
 }
 
