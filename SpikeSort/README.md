@@ -1,7 +1,7 @@
 # SpikeSort — RHX 内嵌实时分选模块
 
 把 C++/Qt6 实时 Spike 分选软件作为**自包含文件夹**集成进 Intan RHX。日常分选迭代只改本文件夹；
-RHX 核心仅有 4 处一次性、稳定的接入钩子。
+RHX 核心里的接入钩子和修正列在第 3 节。给做实验的人看的说明在 `使用说明.md`。
 
 - 菜单入口：**Tools → Spike Sort**
 - 数据通路：直读 RHX 内部 `WaveformFifo` 的 GPU HIGH 频段，**不走 TCP**，无 socket 背压。
@@ -16,23 +16,28 @@ SpikeSort/
 │   ├── include/sorter/     types/detector/rolling_model/model_fit/online_sorter/thread_pool
 │   ├── src/                detector/rolling_model/model_fit/online_sorter
 │   └── third_party/eigen/  header-only（勿改）
-├── app/                    与独立程序共享的 Qt 层
-│   ├── block_source.h      抽象波形块数据源接口
-│   ├── worker.{h,cpp}      统一分选循环（检波+异步拟合+状态仓），与数据源解耦
-│   ├── state_store.{h,cpp} 线程安全状态仓
-│   ├── row_view_panel.*    逐通道视图
-│   ├── single_channel_panel.*  单通道视图
-│   ├── multi_channel_panel.*   多通道视图（每页 32–1024 道）
-│   ├── raster_panel.*      点阵图
-│   ├── map_panel.* / channel_map.*  电极图与构型表（CSV）
+├── app/                    界面与状态（不依赖 RHX）
+│   ├── block_source.h      波形块数据源接口
+│   ├── worker.*            分选循环：检波、异步拟合、写状态仓、放电触发、事件导出
+│   ├── state_store.*       线程安全状态仓；freeze() 复制一份给「冻结画面」，numbers() 是界面数字的唯一来源
+│   ├── analysis.*          自相关、间隔、刺激响应、功率谱（纯函数，无 Qt）
+│   ├── hud.* / theme.h     卡片、指标、状态灯、图标；深色样式与配色
+│   ├── plots.*             示波条、叠加波形、三维特征、直方图、单元形状
+│   ├── array_scene.*       总览的立体电极阵列
+│   ├── live_raster.*       总览的滚动点阵与群体发放
+│   ├── overview_panel.*    总览页（指标、阵列、点阵、当前通道、活跃榜）
+│   ├── multi_channel_panel.* / row_view_panel.* / single_channel_panel.*
+│   ├── raster_panel.* / map_panel.* / channel_map.*   点阵页、电极图页、构型表与没有构型表时的排法
+│   ├── unit_panel.* / response_panel.* / spectrum_panel.*   单元分析、刺激响应、频谱
+│   ├── report.*            小结网页
 │   ├── spike_log.*         事件 CSV 与单元汇总表（后台线程写盘）
 │   ├── burst_trigger.h     放电触发判据
-│   └── theme.h             浅色样式与色弱友好配色
+│   └── settings.h          模块自己的偏好（环境变量 SPIKESORT_SETTINGS 可改到别的 ini，测试用）
 ├── integration/            RHX 专属胶水
 │   ├── sorterdatathread.*  ReaderSorter 读线程：FIFO → µV WaveformBlock(C,T) → 有界队列
 │   ├── fifo_block_source.h BlockSource 的 FIFO 实现
-│   ├── spike_sort_module.* 单例：菜单入口 + 常驻读线程 + 状态仓 + 窗口
-│   └── sortermodulewindow.*  工具窗口：控制栏 + 五标签页 + 状态栏
+│   ├── spike_sort_module.* 单例：常驻读线程 + 状态仓 + 窗口 + 菜单项
+│   └── sortermodulewindow.*  主窗口：顶栏、左侧导航、设置区、九个页面、状态栏、快捷键
 └── tests/                  回归测试：run_tests.sh（Mac/Linux）、core_tests.pro（Windows）
 ```
 
@@ -49,6 +54,7 @@ WaveformFifo::ReaderSorter
 SorterDataThread.run()
    requestReadNewData(ReaderSorter, 128*N)
    每通道 copyGpuAmplifierDataRaw → (raw-32768)*0.195 → blk.row(ch)   # (C,T) 行优先
+   另带：数字输入字（刺激响应用）、当前通道的 WIDE 频段（频谱用）、通道表版本号
    freeOldData(ReaderSorter)        # ★ 拷贝完立即释放，先于入队
    pushBounded(blk)                 # 满丢最旧 + dropped 计数，绝不反压
         ▼
@@ -60,7 +66,7 @@ FifoBlockSource → app::Worker.loop()（与独立程序同一份循环）
         ▼
 StateStore（mutex）
         ▼
-SorterModuleWindow QTimer(40ms，关窗即停) → 仅刷新当前标签页 → 面板绘制
+SorterModuleWindow QTimer(40ms，关窗即停) → 仅刷新当前页 → 面板绘制（全部 QPainter/CPU）
 ```
 
 ### 线程安全红线
@@ -71,23 +77,39 @@ SorterModuleWindow QTimer(40ms，关窗即停) → 仅刷新当前标签页 → 
   否则 `ReaderSorter` 的 memory 游标会钉住 `freeWords`，即使不开窗也会在 ~45 s 溢出。
   因此读线程在 `ControlWindow::createMenus()` 安装菜单时就启动（早于任何采集），常驻不退出。
 
+- 读线程从申请到释放期间持有 `WaveformFifo::sorterReaderMutex`；停采、清空、重扫也取这把锁。
+- 换头台后通道表版本加一，`Worker` 只处理版本相同的块；换表走 `Worker::change_layout()`。
+
+### 界面红线
+- 界面线程单次不要超过约 50 ms：长的活分批做（`work_response`、逐通道页轮流刷新、时频图回填），写文件放 `QThreadPool`。
+- 写成数字的都从 `StateStore::numbers()` 取，约 0.4 秒更新一次，同一屏不会出现两个不同的发放率。
+- 颜色不能是唯一区分：单元另有固定形状和编号，坏道画斜线，状态有图形和文字。用户里有红绿色弱。
+- 没有构型表、没有数据、演示数据都要在画面上写明，不画假的。
+
 ### 生命周期红线
 - 拟合任务各自持有 `shared_ptr<ChannelModel>`；`OnlineSorter::fit_pool_` 必须是最后一个成员（最先析构）。
 - `SpikeSortModule::stopThreads()` 接在 `aboutToQuit` 上，必须早于 `ControllerInterface` 释放 `WaveformFifo`。
 - `signalSources` 只在界面线程读（构造时与 `rescanFinished`），读线程只用加锁的 `plan_`。
 
+- 导出停止时先 `detach_log()` 关收件口，再在后台收尾。
 - **不要在本模块用 `exec()` 或 `QMessageBox::information()` 这类阻塞对话框。** RHX 的采集循环跑在界面线程，
   对话框开着约 15 秒缓冲区就会满，RHX 会自动停录。一律用非模态的 `show()`，
   这样也不会挡住主窗口的停止按钮。
+- 停采后要马上重新开始的（例如采集中点「放电自动录」），等 `ControllerInterface::haveStopped`，不要只看 `state->running`。
 
 ### 数字口径
 - 时间一律用样本时钟；「本段」= 上次清除数据或换算法以来，换算法会开新段，新旧单元编号不混计。
 - 发放率分母是真正分选过的时长（扣掉丢块）；单元的分母从它首次出现算起。
+- 每段连续数据有一个编号（`span`），丢块或重新采集后加一；间隔、自相关、波形、宽带频谱都不跨段。
+- 发放率历史里 −1 是没有数据，0 是没有放电。
+- 刺激响应：触发时刻落在格线上，窗口两头取整格；全通道图和单通道图共用 `response_bin()`。「有响应」用条件二项检验（给定基线与该格的总峰数）乘以比较的格数，低于 1% 才说。
 - 触发录制的 `.rhd` 以触发时刻为 0，与事件 CSV 差一个每段不同的固定值，记在 `*_录音对照.csv`。
 - 坏道（噪声 > 3 倍参考值；或 < 1/4 参考值且 < 3 µV；或接近 0）单列，不进中位数、活跃排名和放电触发。
   参考值平时是中位数；一半左右的通道乱跳、中位数被带偏时改用下四分位数。
 - 单元跨次建模的编号按「形状＋大小」一起比对（`template_distance`），不能只比形状，否则同一道上大小不同的单元会串号。
 - 特大波形（范数超过中位数 3 倍，多半是刺激伪迹）：少到凑不成单元的不参与建模，其余在算主成分时压低分量。
+- 新旧单元对号求整体最小代价，配不上（相差超过 0.5）的算新单元。两个单元同时大幅变大时，和「旧的消失、来了个更大的」在数据上分不开，会优先保留完全吻合的那一对。
+- 界面按此刻的噪声、阈值评定，CSV 按导出期间平均评定，两者可能不同，表头已写明。
 - 评定规则只有一份：`grade_unit()`。波形清楚但放电还少的记「暂定合格」，与「合格」分开计数。
 
 ## 3. RHX 核心的钩子
@@ -97,14 +119,26 @@ SorterModuleWindow QTimer(40ms，关窗即停) → 仅刷新当前标签页 → 
 | `IntanRHX.pro` | `include($$PWD/SpikeSort/spike_sort.pri)` | 把文件夹源码编进工程 |
 | `Engine/Processing/waveformfifo.h` | enum 增 `ReaderSorter` | 注册新 reader（数组按 `NumberOfReaders` 自动扩缩） |
 | `Engine/Processing/controllerinterface.h` | `getWaveformFifo()` 公有 accessor | 读线程访问私有 `waveformFifo` |
-| `Engine/Processing/systemstate.h` | `sorterTriggerArmed / sorterTriggerActive` | 放电触发信号 |
+| `Engine/Processing/waveformfifo.{h,cpp}` | `sorterReaderMutex`；`pauseBuffer()` 只在申请成功后释放 | 停采、重扫时不和分选读线程抢同一段缓冲 |
+| `Engine/Processing/systemstate.h`、`sortertriggerqueue.h` | `sorterTriggerArmed`、`sorterTriggers`；录音状态改为 `std::atomic` | 放电触发带时间戳传给写盘线程 |
 | `Engine/Processing/commandparser.cpp` | `stop` 时清掉放电触发 | 停止后马上重新采集也不会串用 |
-| `Engine/Processing/SaveManagers/savefile.{h,cpp}`、`Engine/Threads/savetodiskthread.{h,cpp}` | 检查每次写盘是否成功；失败就停录并弹出说明；状态栏加「磁盘剩余、约还能录几分钟」 | 原版在录音盘写满或断开后不停录也不提示，之后的数据全丢 |
-| `Engine/Threads/savetodiskthread.{h,cpp}` | `findTrigger()` 开头一个分支、状态栏文字、`sorterTriggerRecorded` 信号 | armed 时用放电触发，其余逻辑（触发前缓冲、收尾、再次等待）沿用 RHX |
-| `GUI/Windows/controlwindow.{h,cpp}` | `sorterTriggeredRecordSlot()` | 覆盖确认 → 置 armed → 触发录制，采集停止后自动清除 |
-| `GUI/Windows/controlwindow.cpp` | include + `toolsMenu->addAction(SpikeSortModule::menuAction(...))` | 加菜单项，并启动常驻读线程 |
+| `Engine/Processing/SaveManagers/savefile.{h,cpp}` | 记录写盘、重开文件是否失败；指针和计数都有初值 | 盘写满或断开时能发现，且不越界 |
+| `Engine/Processing/SaveManagers/fileper*.cpp` | 文件头对象写完就释放 | 原来每次录音漏一份 |
+| `Engine/Threads/savetodiskthread.{h,cpp}` | 见下 | 录音安全 |
+| `GUI/Windows/controlwindow.{h,cpp}` | `sorterTriggeredRecordSlot()`；`SpikeSortModule::attach()` 与 `menuAction()` | 放电自动录；常驻读线程；菜单项 |
+| `GUI/Dialogs/boardselectdialog.cpp`、`GUI/Windows/controlwindow.cpp` | 退出时先停模块、再放主窗口和控制器（来自 `feat/qt-60-spike-theme`） | 采集中退出不崩 |
 
-`controllerinterface.cpp`、`main.cpp` 均**未改动**：窗口由模块单例持有，
+写盘线程的改动：
+
+- `findTrigger()` 开头一个分支：armed 时按 `sorterTriggers` 里的时间戳开录和收尾，其余逻辑（触发前缓冲、再次等待）沿用 RHX。
+- 写盘失败就停录并弹出说明；关闭文件时最后一次写入也检查。
+- 收到停止后先把缓冲里已有的数据写完再关文件。原版直接关，盘慢时会少录最后一段。
+- 打不开存盘位置时线程转为空闲。原版会结束线程、留下悬空指针，下一次 Run 就崩。
+- 启停用一个三态标志，写完、关完文件才算停下。
+- 状态栏加「磁盘剩余、约还能录几分钟」，并用 `diskSpace` 信号告诉本模块。
+
+深色主题（`GUI/rhxtheme.*`、图标、`main.cpp`）也来自 `feat/qt-60-spike-theme`。`Engine` 与 `GUI` 其余部分未改：
+窗口由模块单例持有，
 读线程靠 `requestReadNewData` 返回值感知运行/停止，RHX 的 `resetBuffer/pauseBuffer` 泛型遍历自动覆盖新 reader。
 
 ## 4. 构建
@@ -122,7 +156,7 @@ nmake
 
 ### 回归测试
 
-`SpikeSort/tests/run_tests.sh`（加 `address` 或 `thread` 开检查器）。全部用合成数据，不含真实录音。改 `core/` 或 `app/` 的非界面代码后必跑。
+`SpikeSort/tests/run_tests.sh`（加 `address` 或 `thread` 开检查器；各文件并行编译、各组并行运行）。只跑某几组：`core_tests <组名>…`，`--list` 列出全部。全部用合成数据，不含真实录音。改 `core/` 或 `app/` 的非界面代码后必跑。
 
 ## 5. 与独立程序同源
 
