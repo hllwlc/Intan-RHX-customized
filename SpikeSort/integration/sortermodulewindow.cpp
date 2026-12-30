@@ -121,6 +121,17 @@ void SorterModuleWindow::setupUi() {
             this, &SorterModuleWindow::onSorterChanged);
     ctrl->addWidget(sorter_combo_);
 
+    ctrl->addWidget(new QLabel(QStringLiteral("分选模式："), control_bar));
+    mode_combo_ = new QComboBox(control_bar);
+    mode_combo_->setStyle(QStyleFactory::create("windowsvista"));
+    mode_combo_->addItem(QStringLiteral("单通道"));
+    mode_combo_->addItem(QStringLiteral("四通道联合"));
+    mode_combo_->setMinimumWidth(80);
+    connect(mode_combo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
+        if (worker_) worker_->set_spatial_mode(idx == 1);
+    });
+    ctrl->addWidget(mode_combo_);
+
     max_clusters_label_ = new QLabel(QStringLiteral("最大聚类数："), control_bar);
     ctrl->addWidget(max_clusters_label_);
     max_clusters_spin_ = new QSpinBox(control_bar);
@@ -187,6 +198,7 @@ void SorterModuleWindow::applySettings() {
     worker_->set_threshold(static_cast<float>(threshold_spin_->value()));
     worker_->set_auto_threshold(threshold_mode_combo_->currentIndex() == 0);
     worker_->set_threshold_multiplier(static_cast<float>(multiplier_spin_->value()));
+    worker_->set_spatial_mode(mode_combo_->currentIndex() == 1);
     worker_->set_sorter(method_, max_clusters_spin_->value());
     worker_->set_artifact_rejection(artifact_reject_check_->isChecked());
 }

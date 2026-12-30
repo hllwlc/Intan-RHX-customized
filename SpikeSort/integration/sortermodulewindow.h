@@ -70,6 +70,7 @@ private:
     QDoubleSpinBox* multiplier_spin_;
     QDoubleSpinBox* threshold_spin_;
     QComboBox* sorter_combo_;
+    QComboBox* mode_combo_;
     QLabel* max_clusters_label_;
     QSpinBox* max_clusters_spin_;
     QCheckBox* artifact_reject_check_;

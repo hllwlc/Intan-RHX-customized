@@ -13,6 +13,7 @@ SOURCES += \
     $$PWD/core/src/rolling_model.cpp \
     $$PWD/core/src/model_fit.cpp \
     $$PWD/core/src/online_sorter.cpp \
+    $$PWD/core/src/spatial_sorter.cpp \
     $$PWD/app/state_store.cpp \
     $$PWD/app/worker.cpp \
     $$PWD/app/multi_channel_panel.cpp \
@@ -28,6 +29,8 @@ HEADERS += \
     $$PWD/core/include/sorter/rolling_model.h \
     $$PWD/core/include/sorter/model_fit.h \
     $$PWD/core/include/sorter/online_sorter.h \
+    $$PWD/core/include/sorter/sorter_base.h \
+    $$PWD/core/include/sorter/spatial_sorter.h \
     $$PWD/core/include/sorter/thread_pool.h \
     $$PWD/app/block_source.h \
     $$PWD/app/state_store.h \
