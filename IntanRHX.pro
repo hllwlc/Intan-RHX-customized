@@ -185,6 +185,7 @@ HEADERS += \
     Engine/Processing/stateitem.h \
     Engine/Processing/stimparameters.h \
     Engine/Processing/stimparametersclipboard.h \
+    Engine/Processing/sortertriggerqueue.h \
     Engine/Processing/systemstate.h \
     Engine/Processing/tcpcommunicator.h \
     Engine/Processing/waveformfifo.h \
