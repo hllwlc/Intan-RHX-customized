@@ -31,6 +31,8 @@
 #include <iostream>
 #include "savefile.h"
 
+std::atomic<bool> SaveFile::writeFailed{false};
+
 SaveFile::SaveFile(const QString& fileName_, int bufferSize_) :
     bufferSize(bufferSize_),
     fileName(fileName_),
@@ -411,6 +413,7 @@ void SaveFile::close()
 {
     if (!file) return;
     flush();
+    if (!file->flush()) writeFailed = true;
     file->close();
     if (dataStream) {
         delete dataStream;
@@ -423,7 +426,9 @@ void SaveFile::close()
 void SaveFile::flush()
 {
     if (!dataStream) return;
-    dataStream->writeRawData(buffer, bufferIndex);
+    if (dataStream->writeRawData(buffer, bufferIndex) != bufferIndex || dataStream->status() != QDataStream::Ok) {
+        writeFailed = true;
+    }
     numBytesWritten += bufferIndex;
     bufferIndex = 0;
 }
@@ -440,6 +445,7 @@ void SaveFile::forceFlush()
 {
     if (!file) return;
     flush();
+    if (!file->flush()) writeFailed = true;
     file->close();
     if (dataStream) {
         delete dataStream;
