@@ -32,6 +32,7 @@
 #define SYSTEMSTATE_H
 
 #include <atomic>
+#include "sortertriggerqueue.h"
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QFile>
@@ -184,13 +185,13 @@ public:
     BooleanItem* saveDCAmplifierWaveforms;
     IntRangeItem* newSaveFilePeriodMinutes;
     StateFilenameItem* filename;
-    bool recording;
-    bool triggerSet;
-    bool triggered;
-    // SpikeSort 模块的放电触发：armed 时录盘线程看 active，不看数字/模拟触发通道。
+    // Written by both the GUI thread and SaveToDiskThread.
+    std::atomic<bool> recording;
+    std::atomic<bool> triggerSet;
+    std::atomic<bool> triggered;
+    // SpikeSort 模块的放电触发：armed 时录盘线程按 sorterTriggers 里的时刻开录，不看数字/模拟触发通道。
     std::atomic<bool> sorterTriggerArmed{false};
-    std::atomic<bool> sorterTriggerActive{false};
-    std::atomic<int> sorterTriggerCount{0};     // Counts rising edges, so a burst that starts and ends between two polls is not lost.
+    SorterTriggerQueue sorterTriggers;
     DiscreteItemList* triggerSource;
     DiscreteItemList* triggerPolarity;
     DoubleRangeItem* triggerAnalogVoltageThreshold;

@@ -547,7 +547,7 @@ void CommandParser::setRunModeCommand(const QString& value)
         state->running = false;
         state->sweeping = false;
         state->sorterTriggerArmed = false;  // A new run may start before sorterTriggeredRecordSlot() returns.
-        state->sorterTriggerActive = false;
+        state->sorterTriggers.clear();
         emit updateGUIFromState();
         state->forceUpdate();
     } else

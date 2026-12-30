@@ -120,6 +120,9 @@ void t_peri_stimulus() {
     big[12] = 1200;
     CHECK(summarize_response(big.data(), 25, 100, 5, 10, 2).chance < 1e-6f, "大计数不会算成 1（%.1e）", summarize_response(big.data(), 25, 100, 5, 10, 2).chance);
     CHECK(summarize_response(big.data(), 25, 100, 5, 10, 2, 1.0).issue == ResponseSummary::Issue::TooDense, "触发比一格还密时不下结论");
+    std::vector<uint32_t> low(25, 1);
+    for (int i = 0; i < 5; ++i) low[i] = 1000;
+    CHECK(summarize_response(low.data(), 25, 1000, 5, 10, 2).chance > 0.99f, "刺激后比基线低得多时，不会说成「有响应」");
     CHECK(summarize_response(big.data(), 25, 100, 4, 10, 2).issue == ResponseSummary::Issue::FewBaseline, "基线格数不够时单独说明");
 }
 
@@ -362,6 +365,32 @@ void t_review_cases() {
         const size_t before = st.wide_trace(ch, 1000).size();
         st.clear();
         CHECK(before == 128 && st.wide_trace(ch, 1000).empty(), "清除数据后宽带波形也清空");
+        st.record_block(b);
+        b.timestamp_start = 0;
+        b.wide_uv.assign(128, 7.0f);
+        st.record_block(b);
+        const auto x = st.wide_trace(ch, 1000);
+        CHECK(x.size() == 128 && x.front() == 7.0f, "停采再开，两轮的宽带波形不拼在一起（%zu 点）", x.size());
+    }
+    {   // 换条件后回算：和一直实时统计一致；中途断开也如实交代
+        auto run = [](bool change, bool cut) {
+            auto st = std::make_shared<StateStore>(1);
+            ResponseConfig cfg;
+            cfg.line = 0;
+            st->set_response(change ? ResponseConfig{} : cfg);
+            Feeder f{*st, 1};
+            f.din = [](int64_t t) { return uint16_t(t % 3000 >= 1500 && t % 3000 < 1505 ? 1 : 0); };
+            for (int64_t t = 1; t < 60 * 30000 / 3000; ++t) f.spikes.push_back({t * 3000 + 1600, 0});
+            f.run(20 * 30000);
+            if (change) st->set_response(cfg);
+            if (cut) { f.t += 128 * 10; while (f.next < f.spikes.size() && f.spikes[f.next].first < f.t) ++f.next; }
+            f.run(30 * 30000);
+            st->work_response(5000);
+            return st->response();
+        };
+        const auto a = run(false, false), b = run(true, false), c = run(true, true);
+        CHECK(a.trials == b.trials && a.counts == b.counts && b.trials.size() > 290, "中途换条件再回算 %zu 次，和一直统计的 %zu 次逐格一致", b.trials.size(), a.trials.size());
+        CHECK(c.backlog == 0 && c.trials.size() + c.skipped + 3 >= a.trials.size(), "回算到一半断开：算进 %zu 次，如实标出漏掉 %d 次", c.trials.size(), c.skipped);
     }
     {   // 统一的数字：一次取齐，短时间内各处拿到同一份
         StateStore st(2);

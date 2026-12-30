@@ -26,7 +26,7 @@ public:
     explicit ResponseMap(QWidget* parent = nullptr);
     void set_data(ResponseResult r, std::vector<std::string> names, std::vector<char> bad, double mask_ms, bool sort_by_peak, bool both_ways);
     void set_selected(int ch) { selected_ = ch; update(); }
-    int channel_at(double y) const;
+    int channel_at(const QPointF& at) const;
 
 signals:
     void channelSelected(int ch);
@@ -44,7 +44,6 @@ private:
     std::vector<std::string> names_;
     std::vector<char> bad_;
     std::vector<int> order_;      // 第几行是哪一道
-    std::vector<int> row_channel_;  // 每一行像素里最强的那道，提示和点选用
     bool both_ = false;           // 增强、减弱都画
     std::vector<float> value_;    // 与 counts 同形状，Hz，已减基线
     double mask_ms_ = 0;

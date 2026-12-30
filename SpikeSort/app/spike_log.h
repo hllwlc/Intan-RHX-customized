@@ -37,7 +37,9 @@ public:
     ~SpikeLog() { stop(); }
     // file 由调用方打开（各平台中文路径处理不同），本类接管并负责关闭。
     bool start(std::FILE* file, std::vector<std::string> names, double sample_rate);
-    void stop();  // 写完剩余数据再返回
+    void close_intake();  // 立刻不再收新事件，不等写盘
+    void stop();          // 写完剩余数据再返回；盘慢时会等很久，不要在界面线程调用
+    void copy_labels(const SpikeLog& from);
     // 登记某一段用的算法，写进汇总表；开始导出前登记过的也有效。
     void label_segment(int segment, const std::string& text);
     // 停止后调用：把汇总表写进 file 并关闭。
@@ -68,7 +70,7 @@ private:
     std::map<int, std::string> labels_;
     std::map<int, std::pair<int64_t, int64_t>> exposure_;  // 段 -> 导出期间分选样本数的起止
     std::thread thread_;
-    std::mutex mtx_;
+    mutable std::mutex mtx_;
     std::condition_variable cv_;
     std::vector<SpikeRow> pending_;
     bool stop_ = false;

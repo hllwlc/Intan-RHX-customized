@@ -44,7 +44,6 @@ SaveToDiskThread::SaveToDiskThread(WaveformFifo* waveformFifo_, SystemState* sta
     saveManager(nullptr)
 {
     keepGoing = false;
-    running = false;
     stopThread = false;
 
     connect(parent, SIGNAL(rescanFinished()), this, SLOT(updateTriggerWaveformPointers()));
@@ -52,11 +51,16 @@ SaveToDiskThread::SaveToDiskThread(WaveformFifo* waveformFifo_, SystemState* sta
 
 SaveToDiskThread::~SaveToDiskThread()
 {
-    if (saveManager) {
-        saveManager->closeAllSaveFiles();
-        delete saveManager;
-        saveManager = nullptr;
-    }
+    deleteSaveManager();
+}
+
+void SaveToDiskThread::deleteSaveManager()
+{
+    std::lock_guard<std::mutex> lock(saveManagerMutex);
+    if (!saveManager) return;
+    saveManager->closeAllSaveFiles();
+    delete saveManager;
+    saveManager = nullptr;
 }
 
 void SaveToDiskThread::updateTriggerWaveformPointers()
@@ -108,8 +112,7 @@ void SaveToDiskThread::run()
         QElapsedTimer statusBarUpdateTimer;
 
         if (keepGoing) {
-            running = true;
-            sorterTriggersSeen = state->sorterTriggerCount;
+            phase = Phase::Running;
             int triggerBeginCounter = 0;    // used to ignore glitches shortly after trigger is activated
             int triggerEndCounter = 0;      // used to time postTriggerBuffer
             int triggerEndSamples = ceil(state->postTriggerBuffer->getValue() * state->sampleRate->getNumericValue());
@@ -118,7 +121,9 @@ void SaveToDiskThread::run()
 //            workTimer.start();
 //            reportTimer.start();
             statusBarUpdateTimer.start();
-            while (keepGoing && !stopThread) {
+            // After a stop request, keep going until everything already in the FIFO is on disk; otherwise a slow drive would
+            // cost the last part of the recording.
+            while (!stopThread && (keepGoing || (isRecording && !writeErrorReported))) {
 //                workTimer.restart();
                 int64_t playbackBlocks = state->getPlaybackBlocks();
                 bool lastRead = (playbackBlocks - blocksWritten) == 1;
@@ -298,6 +303,7 @@ void SaveToDiskThread::run()
 //                        reportTimer.restart();
 //                    }
                 } else {
+                    if (!keepGoing) break;  // Acquisition has stopped and all data have been written.
                     usleep(1000);    // If new data is not ready, wait 1000 microseconds and try again.
                 }
             }
@@ -308,44 +314,47 @@ void SaveToDiskThread::run()
                 reportWriteFailure(false);
                 // isRecording = false;
             }
-            if (saveManager) {
-                saveManager->closeAllSaveFiles();
-                delete saveManager;
-                saveManager = nullptr;
-            }
+            keepGoing = false;
+            deleteSaveManager();
             state->recording = false;
             state->triggered = false;
             state->triggerSet = false;
-            running = false;    // Last: from here on startRunning() may create the next SaveManager.
+            phase = Phase::Idle;    // Last: from here on startRunning() may create the next SaveManager.
         } else {
+            // startRunning() sets keepGoing first, so this combination means: stopped again before we noticed the request.
+            if (phase == Phase::Requested && !keepGoing) {
+                deleteSaveManager();
+                phase = Phase::Idle;
+            }
             usleep(1000);
         }
     }
-    if (saveManager) {
-        saveManager->closeAllSaveFiles();
-        delete saveManager;
-        saveManager = nullptr;
-    }
+    deleteSaveManager();
 }
 
 void SaveToDiskThread::saveLiveNote(const QString& note)
 {
+    std::lock_guard<std::mutex> lock(saveManagerMutex);
     if (saveManager) saveManager->writeLiveNote(note, totalRecordedSamples);
 }
 
 void SaveToDiskThread::setPosStimAmplitude(int stream, int channel, int amplitude)
 {
-    saveManager->setPosStimAmplitude(stream, channel, amplitude);
+    std::lock_guard<std::mutex> lock(saveManagerMutex);
+    if (saveManager) saveManager->setPosStimAmplitude(stream, channel, amplitude);
 }
 
 void SaveToDiskThread::setNegStimAmplitude(int stream, int channel, int amplitude)
 {
-    saveManager->setNegStimAmplitude(stream, channel, amplitude);
+    std::lock_guard<std::mutex> lock(saveManagerMutex);
+    if (saveManager) saveManager->setNegStimAmplitude(stream, channel, amplitude);
 }
 
 void SaveToDiskThread::startRunning()
 {
-    saveManager = nullptr;
+    if (phase != Phase::Idle) return;   // The previous run is still being written.
+    deleteSaveManager();
+    std::lock_guard<std::mutex> lock(saveManagerMutex);
     switch (state->getFileFormatEnum()) {
     case FileFormatIntan:
         saveManager = new IntanFileSaveManager(waveformFifo, state);
@@ -362,6 +371,7 @@ void SaveToDiskThread::startRunning()
     }
 
     keepGoing = true;
+    phase = Phase::Requested;   // After keepGoing: Requested without keepGoing means "stopped again".
 }
 
 void SaveToDiskThread::stopRunning()
@@ -377,17 +387,16 @@ void SaveToDiskThread::close()
 
 bool SaveToDiskThread::isActive() const
 {
-    return running;
+    return phase != Phase::Idle;
 }
 
 // Returns -1 if no trigger is found in numSamples.
 int SaveToDiskThread::findTrigger(int numSamples, FindTriggerMode mode)
 {
     if (state->sorterTriggerArmed) {    // Trigger supplied by the SpikeSort module
-        const int count = state->sorterTriggerCount.load();
-        const bool on = state->sorterTriggerActive.load() || count != sorterTriggersSeen;
-        sorterTriggersSeen = count;
-        return ((mode == FindTriggerBegin) == on) ? 0 : -1;
+        const uint32_t blockStart = waveformFifo->getTimeStamp(WaveformFifo::ReaderDisk, 0);
+        return mode == FindTriggerBegin ? state->sorterTriggers.findBegin(blockStart, numSamples)
+                                        : state->sorterTriggers.findEnd(blockStart, numSamples);
     }
 
     int triggerTimeIndex = -1;

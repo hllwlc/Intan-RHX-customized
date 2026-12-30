@@ -242,6 +242,10 @@ public:
 
     void updateForRescan();
 
+    // SpikeSort reads the FIFO from its own thread, which keeps running while the controller is stopped or rescanned.
+    // It holds this lock from request to free; resetting, pausing and reallocating the buffers take it too.
+    std::recursive_mutex sorterReaderMutex;
+
     bool memoryWasAllocated(double& memoryRequestedGB) const { memoryRequestedGB += memoryNeededGB; return memoryAllocated; }
 
 private:

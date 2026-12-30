@@ -26,7 +26,7 @@ bool SpikeLog::start(std::FILE* file, std::vector<std::string> names, double sam
     return true;
 }
 
-void SpikeLog::stop() {
+void SpikeLog::close_intake() {
     {
         std::lock_guard<std::mutex> lk(mtx_);
         session_ = 0;  // 先关收件口，再把已收下的写完
@@ -34,6 +34,15 @@ void SpikeLog::stop() {
         stop_ = true;
     }
     cv_.notify_all();
+}
+
+void SpikeLog::copy_labels(const SpikeLog& from) {
+    std::scoped_lock lk(mtx_, from.mtx_);
+    labels_ = from.labels_;
+}
+
+void SpikeLog::stop() {
+    close_intake();
     if (thread_.joinable()) thread_.join();
 }
 

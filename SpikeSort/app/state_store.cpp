@@ -143,6 +143,7 @@ void StateStore::record_block(const sorter::WaveformBlock& b) {
             offset_ = t_end_ - b.timestamp_start;
             ++run_;
         }
+        wide_head_ = wide_filled_ = 0;  // 中间断过就从头攒：补零或硬拼起来做频谱，都会冒出不存在的频率
         for (auto& c : ch_) {
             c.solid = 0;
             for (auto& u : c.units) u.second.last_t = -1;  // 间隔统计不跨缺口
@@ -161,7 +162,6 @@ void StateStore::record_block(const sorter::WaveformBlock& b) {
             wide_.assign(kWideSamples, 0.0f);
             wide_end_ = t_end_ - b.block_len;
         }
-        // 中间断过就从头攒：补零或硬拼起来做频谱，都会冒出不存在的频率
         if (t_end_ - b.block_len != wide_end_) wide_head_ = wide_filled_ = 0;
         wide_end_ = t_end_;
         for (float v : b.wide_uv) {
@@ -292,6 +292,13 @@ void StateStore::record_digital_locked(const sorter::WaveformBlock& b, int64_t t
 
 // 数据出现断点：窗口跨过断点的触发不能用。
 void StateStore::break_coverage_locked() {
+    // 还没回算完的旧触发，窗口完整的先算完（限时，免得占住工作线程），剩下的如实计入「没算进来」。
+    const auto t0 = std::chrono::steady_clock::now();
+    while (!resp_backlog_.empty() && std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(20)) {
+        add_trigger_locked(resp_backlog_.front());
+        resp_backlog_.pop_front();
+        settle_response_locked();
+    }
     resp_.skipped += static_cast<int>(resp_pending_.size() + resp_backlog_.size());
     resp_pending_.clear();
     resp_backlog_.clear();
@@ -350,6 +357,7 @@ void StateStore::set_response(const ResponseConfig& cfg) {
     const auto& q = cfg.rising ? edges_[cfg.line].up : edges_[cfg.line].down;
     // 保留时段之外、点「重新累计」之前的旧触发都不算，也不算「没计入」。
     const int64_t from = std::max({cover_from_, raster_from_, resp_from_});
+    resp_since_ = t_end_;
     if (cover_from_ >= 0) resp_backlog_.assign(std::lower_bound(q.begin(), q.end(), from), q.end());
 }
 
@@ -360,9 +368,10 @@ void StateStore::work_response(double budget_ms) {
         std::lock_guard<std::mutex> lk(mtx_);
         if (resp_backlog_.empty()) return;
         const int skipped = resp_.skipped;
-        add_trigger_locked(resp_backlog_.front());
+        const int64_t t = resp_backlog_.front();
         resp_backlog_.pop_front();
-        resp_.skipped = skipped;  // 窗口伸到保留时段之外的旧触发，不提示
+        add_trigger_locked(t);
+        if (t < resp_since_) resp_.skipped = skipped;  // 换条件以前的旧触发，窗口伸到保留时段之外的不提示
         settle_response_locked();
     } while (spent() < budget_ms);
 }

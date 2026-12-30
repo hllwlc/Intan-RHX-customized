@@ -65,6 +65,7 @@ public:
     void stopSorting();
     void onRecordingTriggered(qint64 rhxTimestamp, const QString& fileStamp, bool newSegment);
     void onDiskSpace(double gigabytes, double minutes);
+    void onControllerStopped();
     void onSaveError(const QString& html);  // RHX 会弹自己的框，这里在本窗口也留一条，全屏时不会漏看
 
 protected:
@@ -123,7 +124,6 @@ private:
     void dropNotice(Topic topic);  // 那件事已经过去了，收起对应的提示
     void say(const QString& text, bool warn = false, int seconds = 0, Topic topic = Topic::Other);        // 顶栏下方的提示条，几秒后自己收起
     void startLog(const QString& path);
-    bool saveUnitTable(const QString& path);
     QString outputFolder() const;
     void saveScreenshot();
     void saveReport();

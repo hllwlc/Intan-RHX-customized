@@ -52,13 +52,15 @@ public:
     float latency_ms() const { return latency_ms_.load(); }
     int64_t artifacts_suppressed() const;
 
-    // 放电触发：满足条件时回调 true，条件消失且保持时间过后回调 false（在工作线程调用）。
-    void set_burst_trigger(bool on, const BurstConfig& cfg, std::function<void(bool)> cb);
+    // 放电触发：满足条件时回调 (true, 时刻)，条件消失且保持时间过后回调 (false, 时刻)；时刻是 RHX 时间戳，在工作线程调用。
+    void set_burst_trigger(bool on, const BurstConfig& cfg, std::function<void(bool, int64_t)> cb);
     // 没开自动录时也一直按同样条件试算，只计数、不回调，用来帮人调条件。
     void set_burst_preview(const BurstConfig& cfg);
     int burst_qualified() const { return burst_qualified_; }   // 此刻达标的通道数
     int burst_fires() const { return burst_fires_; }           // 设好条件以来会触发 / 已触发的次数
-    SpikeLog& log() { return log_; }
+    std::shared_ptr<SpikeLog> log() const { std::lock_guard<std::mutex> lk(log_mtx_); return log_; }
+    // 停止导出：立刻不再收新事件，把这一份交出去（剩余数据写盘可能很慢，由调用方在后台收尾），自己换一份新的。
+    std::shared_ptr<SpikeLog> detach_log();
 
 private:
     void loop();
@@ -70,7 +72,7 @@ private:
     std::unique_ptr<BlockSource> source_;
     std::unique_ptr<sorter::OnlineSorter> sorter_;
     std::mutex block_mtx_;  // 处理一个数据块期间一直持有；换通道表要等它
-    std::atomic<int> layout_{-1};
+    std::atomic<int> layout_{-1};   // 只处理这一版通道表的数据块；−1 不检查
     mutable std::mutex sorter_mtx_;
     sorter::ClusterMethod method_ = sorter::ClusterMethod::Gmm;
     int max_units_ = 4;
@@ -95,10 +97,11 @@ private:
     bool trig_on_ = false;
     bool trig_active_ = false;
     BurstTrigger trig_;
-    std::function<void(bool)> trig_cb_;
+    std::function<void(bool, int64_t)> trig_cb_;
     std::atomic<int> burst_qualified_{0};
     std::atomic<int> burst_fires_{0};
-    SpikeLog log_;
+    mutable std::mutex log_mtx_;
+    std::shared_ptr<SpikeLog> log_ = std::make_shared<SpikeLog>();
 };
 
 }  // namespace app

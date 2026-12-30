@@ -445,6 +445,7 @@ void SorterModuleWindow::startSorting() {
     state_->set_channels(thread_->channelNames(), thread_->sampleRate());
     worker_ = std::make_unique<app::Worker>(state_, std::make_unique<FifoBlockSource>(thread_));
     applySettings();
+    worker_->accept_layout(layout_version_);
     worker_->start();
     loadStars();
     readImpedance();
@@ -453,7 +454,7 @@ void SorterModuleWindow::startSorting() {
 }
 
 void SorterModuleWindow::stopSorting() {
-    if (worker_ && worker_->log().active()) onLogToggled();  // 收尾并写单元汇总表
+    if (worker_ && worker_->log()->active()) onLogToggled();  // 收尾并写单元汇总表
     if (worker_) worker_->stop();
     timer_->stop();
 }
@@ -768,7 +769,7 @@ void SorterModuleWindow::syncLayout() {
     }
     const std::string keep = state_->channel_name(channel_);
     freeze_btn_->setChecked(false);
-    if (worker_ && worker_->log().active()) onLogToggled();  // 旧通道名的文件先收尾
+    if (worker_ && worker_->log()->active()) onLogToggled();  // 旧通道名的文件先收尾
     if (worker_) worker_->change_layout(layout_version_, names, thread_->sampleRate());
     else state_->set_channels(names, thread_->sampleRate());
     readImpedance();  // 按新通道名读
@@ -850,7 +851,7 @@ QString SorterModuleWindow::outputFolder() const {
 }
 
 void SorterModuleWindow::saveScreenshot() {
-    const QString path = outputFolder() + "/spikesort_" + QDateTime::currentDateTime().toString("yyMMdd_HHmmss") + ".png";
+    const QString path = outputFolder() + "/spikesort_" + QDateTime::currentDateTime().toString("yyMMdd_HHmmss_zzz") + ".png";
     if (!grab().save(path)) { say(QStringLiteral("截图没有存成：%1 不能写").arg(path.toHtmlEscaped()), true); return; }
     say(QStringLiteral("截图已存到 %1　<a style='color:#65f4da' href='%2'>打开文件夹</a>")
             .arg(path.toHtmlEscaped(), QUrl::fromLocalFile(QFileInfo(path).absolutePath()).toString()));
@@ -880,6 +881,7 @@ std::vector<std::pair<QString, QString>> SorterModuleWindow::currentSettings() c
 void SorterModuleWindow::saveReport() {
     // 统计、图和设置都取自同一刻：已冻结就用冻结那一刻的，没冻结就现场留一份。
     const auto v = frozen_ ? frozen_ : state_->freeze();
+    v->work_response(60.0);  // 有没回算完的触发先算一算，免得图里只有一半
     app::ReportInput in;
     const QDateTime when = QDateTime::currentDateTime();
     in.title = QStringLiteral("放电监测小结 %1").arg(when.toString("yyyy-MM-dd HH:mm"));
@@ -902,7 +904,7 @@ void SorterModuleWindow::saveReport() {
         picture(response_, QStringLiteral("刺激响应"));
     }
     if (!frozen_) { showStore(state_); refreshPage(); }
-    const QString path = outputFolder() + "/spikesort_" + when.toString("yyMMdd_HHmmss") + "_report.html";
+    const QString path = outputFolder() + "/spikesort_" + when.toString("yyMMdd_HHmmss_zzz") + "_report.html";
     say(QStringLiteral("正在写小结…"));
     // 压缩图片和写文件要零点几秒，放到后台，不占界面线程。
     QPointer<SorterModuleWindow> self(this);
@@ -922,25 +924,36 @@ void SorterModuleWindow::saveReport() {
 
 void SorterModuleWindow::onLogToggled() {
     if (!worker_) return;
-    app::SpikeLog& log = worker_->log();
-    if (log.active()) {
-        log.stop();
-        const QFileInfo f(log_path_);
-        if (!trigger_rows_.isEmpty()) {
-            const QByteArray text = QStringLiteral("\uFEFF第几段,run,录音文件,零点_rhx_timestamp,零点_time_s\n%1").arg(trigger_rows_.join(QString())).toUtf8();
-            std::FILE* side = open_for_write(f.absolutePath() + "/" + f.completeBaseName() + QStringLiteral("_录音对照.csv"));
-            const bool ok = side && std::fwrite(text.constData(), 1, text.size(), side) == size_t(text.size());
-            if (!side || std::fclose(side) != 0 || !ok)
-                notify(QStringLiteral("录音对照表没有写成"), QStringLiteral("事件表已保存，但和自动录音文件的时间对照没有写下来。"));
-        }
-        const bool table = saveUnitTable(f.absolutePath() + "/" + f.completeBaseName() + QStringLiteral("_单元汇总.csv"));
+    if (worker_->log()->active()) {
+        // 立刻不再收新事件；剩下的写盘、对照表和汇总表放到后台，盘再慢也不卡界面。
+        const auto log = worker_->detach_log();
         log_btn_->setText(QStringLiteral("导出放电事件…"));
-        QString msg = QStringLiteral("已写 %1 个事件：%2").arg(log.written()).arg(f.fileName().toHtmlEscaped());
-        if (log.dropped() > 0) msg += QStringLiteral("，另有 %1 个没写进去").arg(log.dropped());
-        if (!table) msg += QStringLiteral("，单元汇总表没有写成");
-        if (log.failed()) msg += QStringLiteral("，写盘出过错，文件可能不完整");
-        say(msg + QStringLiteral("　<a style='color:#65f4da' href='%1'>打开文件夹</a>").arg(QUrl::fromLocalFile(f.absolutePath()).toString()),
-            log.dropped() > 0 || !table || log.failed());
+        say(QStringLiteral("正在收尾写盘…"));
+        const QFileInfo f(log_path_);
+        const QString base = f.absolutePath() + "/" + f.completeBaseName();
+        const QByteArray pairs = trigger_rows_.isEmpty() ? QByteArray()
+            : QStringLiteral("\uFEFF第几段,run,录音文件,零点_rhx_timestamp,零点_time_s\n%1").arg(trigger_rows_.join(QString())).toUtf8();
+        QPointer<SorterModuleWindow> self(this);
+        QThreadPool::globalInstance()->start([self, log, f, base, pairs] {
+            log->stop();
+            bool side = true;
+            if (!pairs.isEmpty()) {
+                std::FILE* out = open_for_write(base + QStringLiteral("_录音对照.csv"));
+                side = out && std::fwrite(pairs.constData(), 1, pairs.size(), out) == size_t(pairs.size());
+                side = out && std::fclose(out) == 0 && side;
+            }
+            const bool table = log->write_summary(open_for_write(base + QStringLiteral("_单元汇总.csv")));
+            QMetaObject::invokeMethod(qApp, [self, log, f, side, table] {
+                if (!self) return;
+                if (!side) self->notify(QStringLiteral("录音对照表没有写成"), QStringLiteral("事件表已保存，但和自动录音文件的时间对照没有写下来。"));
+                QString msg = QStringLiteral("已写 %1 个事件：%2").arg(log->written()).arg(f.fileName().toHtmlEscaped());
+                if (log->dropped() > 0) msg += QStringLiteral("，另有 %1 个没写进去").arg(log->dropped());
+                if (!table) msg += QStringLiteral("，单元汇总表没有写成");
+                if (log->failed()) msg += QStringLiteral("，写盘出过错，文件可能不完整");
+                self->say(msg + QStringLiteral("　<a style='color:#65f4da' href='%1'>打开文件夹</a>").arg(QUrl::fromLocalFile(f.absolutePath()).toString()),
+                          log->dropped() > 0 || !table || log->failed());
+            }, Qt::QueuedConnection);
+        });
         return;
     }
     if (file_dialog_) { file_dialog_->raise(); return; }
@@ -956,8 +969,8 @@ void SorterModuleWindow::onLogToggled() {
 }
 
 void SorterModuleWindow::startLog(const QString& path) {
-    if (path.isEmpty() || !worker_ || worker_->log().active()) return;
-    if (!worker_->log().start(open_for_write(path), state_->channel_names(), state_->sample_rate())) {
+    if (path.isEmpty() || !worker_ || worker_->log()->active()) return;
+    if (!worker_->log()->start(open_for_write(path), state_->channel_names(), state_->sample_rate())) {
         notify(QStringLiteral("不能写文件"), QStringLiteral("打不开：%1").arg(path));
         return;
     }
@@ -969,17 +982,13 @@ void SorterModuleWindow::startLog(const QString& path) {
     say(QStringLiteral("从现在起每次放电都写进 %1").arg(QFileInfo(path).fileName().toHtmlEscaped()));
 }
 
-bool SorterModuleWindow::saveUnitTable(const QString& path) {
-    return worker_->log().write_summary(open_for_write(path));
-}
-
 // 触发录制的 .rhd 以触发时刻为 0 点，和事件表里的 RHX 时间戳差一个固定值，每段都不同，必须记下来才能对齐。
 void SorterModuleWindow::onRecordingTriggered(qint64 rhxTimestamp, const QString& fileStamp, bool newSegment) {
     if (!waiting_) return;
     if (newSegment) {
         ++trigger_count_;
         overview_->raster()->add_record_mark(rhxTimestamp + state_->clock_offset());
-        if (!worker_ || !worker_->log().active()) trigger_rows_.clear();  // 没在导出时只需保留当前这一段
+        if (!worker_ || !worker_->log()->active()) trigger_rows_.clear();  // 没在导出时只需保留当前这一段
     }
     // RHX 时间戳是 32 位，连续采集约 20 小时后变负；换算到与事件表同一圈。
     constexpr double kWrap = 4294967296.0;
@@ -1028,10 +1037,7 @@ void SorterModuleWindow::onAutoRecord() {
     cfg.min_channels = trig_channels_->value();
     cfg.min_spikes = trig_spikes_->value();
     SystemState* rhx = rhx_;
-    worker_->set_burst_trigger(true, cfg, [rhx](bool on) {
-        if (on) ++rhx->sorterTriggerCount;  // 写盘线程忙的时候可能整段错过 Active，靠次数补上
-        rhx->sorterTriggerActive = on;
-    });
+    worker_->set_burst_trigger(true, cfg, [rhx](bool on, int64_t t) { rhx->sorterTriggers.push(t, on); });
     waiting_ = true;
     saw_running_ = false;
     resume_run_ = false;
@@ -1056,6 +1062,13 @@ void SorterModuleWindow::finishAutoRecord(const QString& note) {
     resume_run_ = false;
 }
 
+// RHX 把最后的数据写完、真正停稳之后才发这个信号；早一步重新开始，会和还没收尾的录音撞上。
+void SorterModuleWindow::onControllerStopped() {
+    if (!arm_when_stopped_) return;
+    arm_when_stopped_ = false;
+    QTimer::singleShot(0, this, &SorterModuleWindow::onAutoRecord);
+}
+
 void SorterModuleWindow::updateRecordState() {
     using State = app::StatusLamp::State;
     const bool running = rhx_->running, recording = running && rhx_->recording;
@@ -1064,10 +1077,6 @@ void SorterModuleWindow::updateRecordState() {
     was_running_ = running;
     was_recording_ = recording;
     if (waiting_ && running) saw_running_ = true;
-    if (arm_when_stopped_ && !running) {
-        arm_when_stopped_ = false;
-        QTimer::singleShot(0, this, &SorterModuleWindow::onAutoRecord);
-    }
 
     const int have = worker_ ? worker_->burst_qualified() : 0, need = trig_channels_->value();
     const double behind = worker_ ? worker_->queued() * 128 / std::max(1.0, state_->sample_rate()) : 0;
@@ -1127,8 +1136,8 @@ void SorterModuleWindow::updateStatus() {
         dropped_label_->setText(lost > 0 ? QStringLiteral("<b style='color:%1'>⚠ 丢块 %2，分选没跟上</b>").arg(app::theme::ACCENT_DANGER).arg(lost) : QStringLiteral("丢块 0"));
         artifact_label_->setText(QStringLiteral("剔除伪迹 %1").arg(worker_->artifacts_suppressed()));
         artifact_label_->setVisible(artifact_reject_check_->isChecked());
-        if (worker_->log().active())
-            log_btn_->setText(QStringLiteral("停止导出（已写 %1）").arg(worker_->log().written()));
+        if (worker_->log()->active())
+            log_btn_->setText(QStringLiteral("停止导出（已写 %1）").arg(worker_->log()->written()));
         overview_->set_health(worker_->latency_ms(), worker_->queued(), lost);
     }
     const double notch = rhx_->notchFreq->getNumericValue();
@@ -1143,6 +1152,7 @@ void SorterModuleWindow::onTick() {
     refreshPage();
     ++fps_frames_;
     const qint64 elapsed = fps_timer_.elapsed();
+    state_->work_response(4.0);  // 换过统计条件时，用空档把旧触发回算完；不看当前是哪一页
     if (fps_frames_ % 6 == 0) updateRecordState();
     if (const auto v = view()->numbers()->version; v != shown_version_) { shown_version_ = v; updateStatus(); }
     if (elapsed >= 1000) {

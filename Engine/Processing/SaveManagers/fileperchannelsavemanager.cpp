@@ -257,7 +257,8 @@ bool FilePerChannelSaveManager::openAllSaveFiles()
     }
 
     writeIntanFileHeader(infoFile);
-    infoFile->close();
+    delete infoFile;    // Closes the file; a new one is created for every recording.
+    infoFile = nullptr;
     return true;
 }
 

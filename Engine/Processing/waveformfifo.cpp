@@ -801,6 +801,7 @@ double WaveformFifo::percentFull() const
 
 void WaveformFifo::resetBuffer()
 {
+    std::lock_guard<std::recursive_mutex> sorterLock(sorterReaderMutex);
     std::lock_guard<std::mutex> lock(mtx);
 
     freeWords.acquire(freeWords.available());
@@ -817,10 +818,11 @@ void WaveformFifo::resetBuffer()
 
 void WaveformFifo::pauseBuffer()
 {
+    std::lock_guard<std::recursive_mutex> sorterLock(sorterReaderMutex);
     for (int reader = 0; reader < numReaders; ++reader) {
-        requestReadNewData((Reader) reader, usedWordsNewData[reader].available() - samplesPerDataBlock);
+        const int numWords = usedWordsNewData[reader].available() - samplesPerDataBlock;
         // Subtract one data block to compensate for data block added for spike detection pipeline (see requestReadNewData()).
-        freeOldData((Reader) reader);
+        if (numWords > 0 && requestReadNewData((Reader) reader, numWords)) freeOldData((Reader) reader);
     }
 }
 
@@ -865,6 +867,7 @@ bool WaveformFifo::gpuWaveformPresent(const std::string& waveName) const
 
 void WaveformFifo::updateForRescan()
 {
+    std::lock_guard<std::recursive_mutex> sorterLock(sorterReaderMutex);
     numAmplifierChannels = signalSources->numUSBAmpChannels();
     allocateMemory();
     resetBuffer();

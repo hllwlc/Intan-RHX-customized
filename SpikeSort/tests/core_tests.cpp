@@ -15,6 +15,7 @@
 #include "sorter/model_fit.h"
 #include "channel_map.h"
 #include "clock_unwrap.h"
+#include "sortertriggerqueue.h"
 #include "worker.h"
 
 using namespace sorter;
@@ -71,7 +72,7 @@ struct Synth {
 };
 
 struct QueueSource : app::BlockSource {
-    std::mutex m; std::vector<WaveformBlock> q; int C; std::atomic<int> left{0};
+    std::mutex m; std::vector<WaveformBlock> q; int C; std::atomic<int> left{0}, idle{0};
     explicit QueueSource(int c) : C(c) {}
     bool start(std::string&) override { return true; }
     void stop() override {}
@@ -79,6 +80,7 @@ struct QueueSource : app::BlockSource {
     std::vector<WaveformBlock> poll_waveform_blocks(int n) override {
         std::lock_guard<std::mutex> l(m);
         std::vector<WaveformBlock> o;
+        if (q.empty()) ++idle;  // 工作线程又来取、但已经没有了：上一批肯定处理完了
         while (!q.empty() && n-- > 0) { o.push_back(std::move(q.front())); q.erase(q.begin()); --left; }
         return o;
     }
@@ -88,8 +90,9 @@ struct QueueSource : app::BlockSource {
 };
 
 static void settle(QueueSource* s) {
-    for (int i = 0; i < 4000 && s->left > 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+    for (int i = 0; i < 12000 && s->left > 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    const int seen = s->idle;
+    for (int i = 0; i < 12000 && s->idle < seen + 2; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
 }
 
 static void t_lifetime() {
@@ -458,6 +461,57 @@ static void t_trigger() {
     CHECK(!on && last > 75000 && last < 75000 + 60000, "放电停止后 %.2f 秒结束", (last - 75000) / 30000.0);
 }
 
+// 写盘线程和分选线程各走各的快慢，触发都要录在实际发生的地方。
+static void t_edges() {
+    std::printf("放电触发传给写盘线程\n");
+    SorterTriggerQueue q;
+    auto walk = [&](std::vector<int64_t> blocks) {  // 依次读这些块，返回开始、结束各落在哪个时刻
+        std::vector<int64_t> at; bool in = false;
+        for (int64_t b : blocks) {
+            const int i = in ? q.findEnd(static_cast<uint32_t>(b), 128) : q.findBegin(static_cast<uint32_t>(b), 128);
+            if (i >= 0) { at.push_back(b + i); in = !in; }
+        }
+        return at;
+    };
+    std::vector<int64_t> all; for (int64_t b = 0; b < 128 * 100; b += 128) all.push_back(b);
+    q.clear(); q.push(5000, true); q.push(9000, false);  // 写盘落后：开始和结束都已经在队里
+    auto at = walk(all);
+    CHECK(at == std::vector<int64_t>({5000, 9000}), "写盘线程落后时，仍在第 5000 点开始、第 9000 点结束（%lld、%lld）", at.size() > 0 ? (long long)at[0] : -1LL, at.size() > 1 ? (long long)at[1] : -1LL);
+    q.clear(); for (int k = 0; k < 3; ++k) { q.push(1000 + 3000 * k, true); q.push(2000 + 3000 * k, false); }
+    CHECK(walk(all).size() == 6, "积压期间三次独立触发，一次不少");
+    q.clear(); q.push(100, true); q.push(200, false);
+    at = walk({6400, 6528, 6656});
+    CHECK(at.size() == 2 && at[0] == 6400, "已经错过的触发从当前这一块补录");
+    q.clear(); q.push(2147483600LL, true); q.push(2147483600LL + 300, false);
+    CHECK(walk({2147483520LL, 2147483648LL, 2147483776LL}).size() == 2, "时间戳跨过 32 位有符号边界也认得");
+    q.push(1, true); q.clear();
+    CHECK(q.findBegin(0, 128) == -1, "清空后不留旧触发");
+}
+
+// 换头台：读线程已经在送新通道表的数据，界面还没换表。
+static void t_rescan() {
+    std::printf("换头台时的数据归属\n");
+    auto st = std::make_shared<app::StateStore>(1); st->set_channels({"A-000"}, 30000);
+    auto src = std::make_unique<QueueSource>(1); auto* q = src.get(); app::Worker w(st, std::move(src));
+    w.set_auto_threshold(false); w.set_threshold(-50); w.accept_layout(1); w.start();
+    auto feed = [&](int64_t from, int n, int layout, bool spike) {
+        for (int i = 0; i < n; ++i) { auto b = quiet(from + i * 128, 1); b.layout = layout; if (spike && i % 4 == 2) b.row(0)[60] = -200; q->push(std::move(b)); }
+    };
+    feed(0, 200, 1, false);
+    settle(q);
+    feed(200 * 128, 200, 2, true);  // 新表的数据先到
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    const auto before = st->total_spikes();
+    const auto name = st->channel_name(0);
+    w.change_layout(2, {"B-000"}, 30000);
+    settle(q);
+    CHECK(before == 0 && name == "A-000" && st->channel_name(0) == "B-000" && st->total_spikes() > 10, "新通道的峰没有记到 A-000（%lld 个），换表后记到 B-000（%lld 个）", (long long)before, (long long)st->total_spikes());
+    feed(400 * 128, 100, 1, true);  // 迟到的旧表数据
+    const auto n = st->total_spikes();
+    settle(q);
+    CHECK(st->total_spikes() == n, "迟到的旧通道数据整块丢掉");
+}
+
 static void t_log() {
     std::printf("事件落盘\n");
     const std::string path = std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : ".") + "/spikesort_log_test.csv";
@@ -507,21 +561,29 @@ static void t_summary() {
     const int C = 2; auto st = std::make_shared<app::StateStore>(C);
     auto src = std::make_unique<QueueSource>(C); auto* q = src.get(); app::Worker w(st, std::move(src));
     w.set_auto_threshold(true); w.set_threshold_multiplier(4.5f); w.start();
-    w.log().start(std::fopen(ev.c_str(), "wb"), st->channel_names(), 30000);
+    w.log()->start(std::fopen(ev.c_str(), "wb"), st->channel_names(), 30000);
     Synth y(C, 5, 30, 21);
-    for (int i = 0; i < 234 * 40; ++i) { auto b = y.block(); if (i > 3000 && i % 64 >= 32) continue; q->push(std::move(b)); }  // 中途开始丢一半
+    for (int i = 0; i < 234 * 40; ++i) {
+        auto b = y.block();
+        if (i > 3000 && i % 64 >= 32) continue;  // 中途开始丢一半
+        q->push(std::move(b));
+        if (i == 234 * 8) {  // 数据灌得比实时快得多，等后台把模型建好再继续，结果不看机器快慢
+            settle(q);
+            for (int k = 0; k < 2000 && st->unit_summaries(0).size() < 3; ++k) { q->push(y.block()); settle(q); }
+        }
+    }
     settle(q);
     std::map<int, float> screen; for (auto& u : st->unit_summaries(0)) if (u.uid) screen[u.uid] = u.rate_hz;
-    w.log().stop(); CHECK(w.log().write_summary(std::fopen(su.c_str(), "wb")), "写成");
+    w.log()->stop(); CHECK(w.log()->write_summary(std::fopen(su.c_str(), "wb")), "写成");
     double worst = 0; int seen = 0;
     for (auto& r : read_csv(su)) if (r.size() > 7 && r[2] == "CH0" && std::atoi(r[3].c_str()) > 0 && std::atoi(r[4].c_str()) > 100) { ++seen; worst = std::max(worst, std::fabs(std::atof(r[7].c_str()) / screen[std::atoi(r[3].c_str())] - 1)); }
     CHECK(seen >= 2 && worst < 0.05, "丢一半数据块时，%d 个单元的发放率与界面最多差 %.1f%%", seen, 100 * worst);
     // 重新扫描头台后，段号重置，算法名仍要对
     w.set_sorter(ClusterMethod::Kmeans, 4);
     st->set_channels({"A-000", "A-001"}, 30000); w.reset_data();
-    w.log().start(std::fopen(ev.c_str(), "wb"), st->channel_names(), 30000);
+    w.log()->start(std::fopen(ev.c_str(), "wb"), st->channel_names(), 30000);
     for (int i = 0; i < 234 * 5; ++i) q->push(y.block());
-    settle(q); w.log().stop(); w.log().write_summary(std::fopen(su.c_str(), "wb"));
+    settle(q); w.log()->stop(); w.log()->write_summary(std::fopen(su.c_str(), "wb"));
     const auto rows = read_csv(su); bool named = rows.size() > 1;
     for (size_t i = 1; i < rows.size(); ++i) named = named && rows[i][1].find("K-means") != std::string::npos;
     CHECK(named, "重新扫描后汇总表算法列：%s", rows.size() > 1 ? rows[1][1].c_str() : "空");
@@ -583,7 +645,7 @@ void t_review_cases();
 int main(int argc, char** argv) {
     const std::vector<std::pair<std::string, void (*)()>> groups = {
         {"lifetime", t_lifetime}, {"accuracy", t_accuracy}, {"identity", t_identity}, {"switch", t_switch}, {"rates", t_rates},
-        {"grading", t_grading}, {"bad", t_bad}, {"artifact", t_artifact}, {"stim", t_stim}, {"trigger", t_trigger}, {"log", t_log},
+        {"grading", t_grading}, {"bad", t_bad}, {"artifact", t_artifact}, {"stim", t_stim}, {"trigger", t_trigger}, {"edges", t_edges}, {"rescan", t_rescan}, {"log", t_log},
         {"clock", t_clock}, {"summary", t_summary}, {"gap", t_gap_summary}, {"map", t_map}, {"correlograms", t_correlograms},
         {"peri", t_peri_stimulus}, {"response", t_response_store}, {"live", t_live_views}, {"spectrum", t_spectrum}, {"wide", t_wide_and_layout}, {"review", t_review_cases}, {"model", t_model},
     };

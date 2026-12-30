@@ -247,6 +247,7 @@ struct StoreData {
     std::deque<int64_t> resp_pending_; // 已到、窗口还没走完的触发
     std::deque<int64_t> resp_backlog_; // 换条件后等着回算的旧触发，界面每次刷新算一小批
     int64_t resp_last_ = -1;
+    int64_t resp_since_ = 0;           // 当前条件从何时开始生效
     int64_t resp_from_ = 0;            // 点过「重新累计」的时刻，更早的触发不再算进来
 
     std::vector<float> wide_;          // 关注通道的宽带波形，环形

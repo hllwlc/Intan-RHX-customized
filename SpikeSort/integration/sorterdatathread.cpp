@@ -86,7 +86,9 @@ void SorterDataThread::run() {
     const int n = FramesPerBlock;  // 128 样本/块，与独立程序 RhxClient 一致
     std::vector<uint16_t> tmp(n);
     while (!stop_.load()) {
+        std::unique_lock<std::recursive_mutex> reading(fifo_->sorterReaderMutex);  // 从申请到释放期间，停采、清空和重扫都要等
         if (!fifo_->requestReadNewData(WaveformFifo::ReaderSorter, n)) {
+            reading.unlock();
             QThread::msleep(2);
             continue;
         }
@@ -128,6 +130,7 @@ void SorterDataThread::run() {
         // 停采时 RHX 主线程会同时推进各读者游标；首尾时间戳对不上说明这一块不完整，丢掉。
         const uint32_t last = fifo_->getTimeStamp(WaveformFifo::ReaderSorter, n - 1);
         fifo_->freeOldData(WaveformFifo::ReaderSorter);  // 先释放，再入队
+        reading.unlock();
         if (last - first == static_cast<uint32_t>(n - 1)) pushBounded(std::move(blk));
         else clock_.reset();
     }

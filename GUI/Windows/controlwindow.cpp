@@ -785,6 +785,9 @@ void ControlWindow::createMenus()
         stimulationMenu->addAction(chargeRecoverySettingsAction);
     }
 
+    // The waveform FIFO always has a sorter reader; without a thread draining it (e.g., in test mode) it would fill up.
+    spikesort::SpikeSortModule::attach(controllerInterface, state, this);
+
     if (!state->testMode->getValue()) {
         // Tools menu
         toolsMenu = menuBar()->addMenu(tr("Tools"));
@@ -793,7 +796,7 @@ void ControlWindow::createMenus()
         toolsMenu->addAction(psthAction);
         toolsMenu->addAction(spectrogramAction);
         toolsMenu->addAction(probeMapAction);
-        toolsMenu->addAction(spikesort::SpikeSortModule::menuAction(controllerInterface, state, this));
+        toolsMenu->addAction(spikesort::SpikeSortModule::menuAction());
 
         // Network menu
         tcpMenu = menuBar()->addMenu(tr("Network"));
@@ -1481,11 +1484,11 @@ void ControlWindow::sorterTriggeredRecordSlot()
         return;
     emit setDataFileReaderLive(false);
     SystemState* s = state;    // This window may be closed (and deleted) before the run ends; SystemState is not.
-    s->sorterTriggerActive = false;
+    s->sorterTriggers.clear();
     s->sorterTriggerArmed = true;
     emit sendSetCommand("RunMode", "Trigger");
     s->sorterTriggerArmed = false;
-    s->sorterTriggerActive = false;
+    s->sorterTriggers.clear();
 }
 
 void ControlWindow::stopControllerSlot()

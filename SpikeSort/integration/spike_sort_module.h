@@ -26,8 +26,10 @@ class SpikeSortModule : public QObject {
 public:
     static SpikeSortModule* instance();
     ~SpikeSortModule() override;  // 定义放 .cpp：头文件里成员类型不完整，否则 Mac/Linux 编不过
-    // 由 ControlWindow::createMenus() 调用，返回 “Spike Sort” 菜单项。
-    static QAction* menuAction(ControllerInterface* ci, SystemState* state, QWidget* parent);
+    // 由 ControlWindow::createMenus() 调用。attach 起读线程（缓冲里固定有分选这一路读者，没人读就会堵住采集），
+    // menuAction 返回 “Spike Sort” 菜单项。
+    static void attach(ControllerInterface* ci, SystemState* state, QWidget* parent);
+    static QAction* menuAction();
     // 仅在销毁控制器前调用。停止采集或单独关闭分选窗口时仍需排空 FIFO。
     static void shutdown(ControllerInterface* ci);
 

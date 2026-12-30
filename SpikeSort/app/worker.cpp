@@ -83,7 +83,7 @@ void Worker::set_sorter(sorter::ClusterMethod method, int max_units) {
         old = std::move(sorter_);
         sorter_ = std::move(fresh);
         state_->begin_segment();
-        log_.label_segment(state_->segment(), method_text());
+        log()->label_segment(state_->segment(), method_text());
     }
     // old 在锁外释放：等在跑的拟合收尾时不耽误数据处理。
 }
@@ -99,7 +99,7 @@ int64_t Worker::artifacts_suppressed() const {
     return sorter_ ? sorter_->artifacts_suppressed() : 0;
 }
 
-void Worker::set_burst_trigger(bool on, const BurstConfig& cfg, std::function<void(bool)> cb) {
+void Worker::set_burst_trigger(bool on, const BurstConfig& cfg, std::function<void(bool, int64_t)> cb) {
     std::lock_guard<std::mutex> lk(trig_mtx_);
     trig_on_ = on;
     trig_active_ = false;
@@ -125,7 +125,7 @@ bool Worker::start() {
     if (source_->start(err)) {
         status_ = "已连接：" + std::to_string(source_->num_channels()) + " 通道";
         running_ = true;
-        log_.label_segment(state_->segment(), method_text());
+        log()->label_segment(state_->segment(), method_text());
         thread_ = std::thread([this] { loop(); });
         return true;
     }
@@ -138,8 +138,17 @@ void Worker::stop() {
     stop_ = true;
     if (thread_.joinable()) thread_.join();
     if (source_) source_->stop();
-    log_.stop();
+    log()->stop();
     running_ = false;
+}
+
+std::shared_ptr<SpikeLog> Worker::detach_log() {
+    std::lock_guard<std::mutex> lk(log_mtx_);
+    auto old = log_;
+    old->close_intake();
+    log_ = std::make_shared<SpikeLog>();
+    log_->copy_labels(*old);
+    return old;
 }
 
 void Worker::reset_data() {
@@ -147,7 +156,7 @@ void Worker::reset_data() {
         std::lock_guard<std::mutex> lk(sorter_mtx_);
         if (sorter_) sorter_->reset();  // 清模型/模板/unit 编号/检波器尾缓冲
         state_->clear();
-        log_.label_segment(state_->segment(), method_text());
+        log()->label_segment(state_->segment(), method_text());
         reset_requested_.store(true);   // 循环下一轮重置预热与阈值
     }
     if (source_) source_->reset_dropped();
@@ -192,8 +201,10 @@ void Worker::loop() {
         if (blocks.empty()) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); continue; }
         for (const auto& blk : blocks) {
             if (stop_) break;
+            // 新一版通道表的块比界面先到：等界面换好表再处理，不能记进旧表
+            while (!stop_ && layout_ >= 0 && blk.layout > layout_) std::this_thread::sleep_for(std::chrono::milliseconds(2));
             std::lock_guard<std::mutex> busy(block_mtx_);
-            if (blk.num_channels == 0 || blk.layout < layout_) continue;
+            if (blk.num_channels == 0 || (layout_ >= 0 && blk.layout != layout_)) continue;
             const size_t C = static_cast<size_t>(blk.num_channels);
             if (reset_requested_.exchange(false) || blk.channel_indices != layout) {
                 layout = blk.channel_indices;
@@ -227,7 +238,8 @@ void Worker::loop() {
 
             std::vector<sorter::SpikeSnippet> snips;
             rows.clear();
-            const int log_session = log_.session();
+            const auto log = this->log();
+            const int log_session = log->session();
             int segment = 0;
             int64_t exposure = 0;
             {
@@ -260,19 +272,20 @@ void Worker::loop() {
                     }
                 }
             }
-            log_.push(log_session, rows, segment, exposure, blk.block_len);
+            log->push(log_session, rows, segment, exposure, blk.block_len);
 
             std::lock_guard<std::mutex> lk(trig_mtx_);
             {
                 std::vector<std::pair<int64_t, int>> ev;
                 for (const auto& s : snips)
                     if (!state_->channel_bad(s.channel_index)) ev.emplace_back(s.timestamp, s.channel_index);
-                const bool on = trig_.update(std::move(ev), blk.timestamp_start + blk.block_len, sample_rate_);
+                const int64_t now = blk.timestamp_start + blk.block_len;
+                const bool on = trig_.update(std::move(ev), now, sample_rate_);
                 burst_qualified_ = trig_.qualified();
                 if (on != trig_active_) {
                     trig_active_ = on;
                     if (on) ++burst_fires_;
-                    if (trig_on_ && trig_cb_) trig_cb_(on);
+                    if (trig_on_ && trig_cb_) trig_cb_(on, now);
                 }
             }
         }

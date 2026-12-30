@@ -32,13 +32,17 @@ SpikeSortModule* SpikeSortModule::instance() {
     return inst_;
 }
 
-QAction* SpikeSortModule::menuAction(ControllerInterface* ci, SystemState* state, QWidget* parent) {
+void SpikeSortModule::attach(ControllerInterface* ci, SystemState* state, QWidget* parent) {
     SpikeSortModule* m = instance();
     m->ci_ = ci;
     m->sysState_ = state;
     m->parentWidget_ = parent;
     m->ensureThread();
-    QAction* act = new QAction(tr("Spike Sort"), parent);
+}
+
+QAction* SpikeSortModule::menuAction() {
+    SpikeSortModule* m = instance();
+    QAction* act = new QAction(tr("Spike Sort"), m->parentWidget_);
     connect(act, &QAction::triggered, m, &SpikeSortModule::showWindow);
     return act;
 }
@@ -68,6 +72,7 @@ void SpikeSortModule::showWindow() {
         window_ = new SorterModuleWindow(state_, thread_.get(), sysState_, parentWidget_);
         connect(ci_->saveThread(), &SaveToDiskThread::sorterTriggerRecorded, window_, &SorterModuleWindow::onRecordingTriggered,
                 Qt::QueuedConnection);
+        connect(ci_, &ControllerInterface::haveStopped, window_, &SorterModuleWindow::onControllerStopped);
         connect(ci_->saveThread(), &SaveToDiskThread::diskSpace, window_, &SorterModuleWindow::onDiskSpace, Qt::QueuedConnection);
         connect(ci_->saveThread(), &SaveToDiskThread::error, window_, &SorterModuleWindow::onSaveError, Qt::QueuedConnection);
     }

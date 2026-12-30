@@ -3,12 +3,13 @@
 set -e
 cd "$(dirname "$0")/.."
 OUT=$(mktemp -d)
+export TMPDIR="$OUT"  # 几套测试同时跑时，临时文件不互相覆盖
 FLAGS="-O2"; [ -n "$1" ] && FLAGS="-O1 -g -fsanitize=$1"
 CXX=${CXX:-c++}
 SRC="tests/core_tests.cpp tests/analysis_tests.cpp core/src/*.cpp app/state_store.cpp app/worker.cpp app/spike_log.cpp app/channel_map.cpp app/analysis.cpp"
 pids=()
 for f in $SRC; do
-    $CXX -std=c++17 -Wall -Wextra -pthread $FLAGS -Icore/include -isystem core/third_party/eigen -Iapp -c "$f" -o "$OUT/$(basename "$f" .cpp).o" &
+    $CXX -std=c++17 -Wall -Wextra -pthread $FLAGS -Icore/include -isystem core/third_party/eigen -Iapp -I../Engine/Processing -c "$f" -o "$OUT/$(basename "$f" .cpp).o" &
     pids+=($!)
 done
 for p in "${pids[@]}"; do wait "$p"; done

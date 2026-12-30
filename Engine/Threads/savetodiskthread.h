@@ -35,6 +35,7 @@
 #include <QElapsedTimer>
 #include <QThread>
 #include <atomic>
+#include <mutex>
 #include "waveformfifo.h"
 #include "systemstate.h"
 #include "signalsources.h"
@@ -87,10 +88,13 @@ private:
     QElapsedTimer freeSpaceTimer;
     qint64 freeDiskBytes = -1;
 
+    // Idle -> Requested (GUI thread, startRunning) -> Running -> Idle (this thread, after everything is written and closed).
+    enum class Phase { Idle, Requested, Running };
+    std::atomic<Phase> phase{Phase::Idle};
     std::atomic<bool> keepGoing;
-    std::atomic<bool> running;
     std::atomic<bool> stopThread;
-    int sorterTriggersSeen = 0;
+    std::mutex saveManagerMutex;    // Live notes and stim amplitudes arrive on the GUI thread.
+    void deleteSaveManager();
 
     std::vector<float*> boardAdcWaveform;
     uint16_t* boardDigitalInWaveform;

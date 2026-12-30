@@ -63,6 +63,7 @@ namespace {
 double binomial_tail(int64_t k, int64_t n, double p) {
     if (k <= 0) return 1.0;
     if (k > n) return 0.0;
+    if (k <= n * p) return 1.0;  // 还没到平均水平，谈不上「高得出奇」；从这里往上累加首项也会下溢
     const double nn = static_cast<double>(n), kk = static_cast<double>(k);
     double term = std::exp(std::lgamma(nn + 1) - std::lgamma(kk + 1) - std::lgamma(nn - kk + 1) + kk * std::log(p) + (nn - kk) * std::log1p(-p));
     const double odds = p / (1.0 - p);
