@@ -290,6 +290,10 @@ static void t_bad() {
     CHECK(got == ".....xxxxxxx", "5 道好、7 道松掉：%s", got.c_str());
     got = judge({.48f, .48f, .48f, .48f, .48f, .48f, .48f, 2, 2, 1, 2, 3});
     CHECK(got == "xxxxxxx.....", "7 道没接电极（2.4 µV）、5 道好：%s", got.c_str());
+    got = judge({.8f, .8f, .8f, .8f, .8f, 2.6f, 2.6f, 2.6f, 2.6f, 2.6f, 2.6f, 2.6f, 2.6f, 2.6f, 2.6f, 2.6f});
+    CHECK(got == "................", "5 道 4 µV、11 道 13 µV：都是好道 %s", got.c_str());
+    got = judge({.5f, .5f, .5f, .5f, .5f, .5f, .5f, 80});
+    CHECK(got == ".......x", "7 道 2.5 µV、1 道 400 µV：只有吵的那道坏 %s", got.c_str());
     got = judge({20, 24, 18, 22, 20, 16, 25, 20});
     CHECK(got == "........", "全体噪声都偏大（皮层电极，约 100 µV）时不误判：%s", got.c_str());
 
@@ -415,9 +419,9 @@ static void t_stim() {
     // 停采再开，时间戳从头计：旧的截止时刻不能把新数据挡掉
     DetectorParams p; p.reject_coincident = true; StreamingDetector d(p);
     std::vector<float> thr(C, -30); int kept = 0;
-    for (int b = 0; b < 20; ++b) { auto x = quiet(9000000 + b * 128, C); if (b == 18) for (int c = 0; c < C; ++c) x.row(c)[60] = -400; d.process_block(x, thr); }
-    for (int b = 0; b < 20; ++b) { auto x = quiet(b * 128, C); if (b == 10) x.row(2)[60] = -200; kept += static_cast<int>(d.process_block(x, thr).size()); }
-    CHECK(kept == 1, "重新开始采集后单道放电照常检出（%d 个）", kept);
+    for (int b = 0; b < 20; ++b) { auto x = quiet(9000000 + b * 128, C); if (b == 19) for (int c = 0; c < C; ++c) x.row(c)[30] = -400; d.process_block(x, thr); }
+    for (int b = 0; b < 400; ++b) { auto x = quiet(b * 128, C); if (b % 4 == 2) x.row(b / 4 % C)[60] = -200; kept += static_cast<int>(d.process_block(x, thr).size()); }
+    CHECK(kept == 100, "停采前最后一下是伪迹，重新采集后 100 个放电检出 %d 个", kept);
 }
 
 // 单元对号与被剪掉的小组：直接喂构造好的波形。

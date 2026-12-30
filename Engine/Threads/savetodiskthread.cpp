@@ -78,8 +78,8 @@ void SaveToDiskThread::run()
     const int NumSamples = RHXDataBlock::samplesPerDataBlock(state->getControllerTypeEnum());
     double bytesPerMinute = 0.0;    // exceeds the range of int at 1024 channels, 30 kS/s
     const QString writeErrorMessage = tr("<b>Recording stopped: cannot write to disk / 写盘失败，已停止录音</b>"
-                                         "<p>The disk may be full or disconnected. The last few seconds of the file may be incomplete.</p>"
-                                         "<p>录音盘可能满了或者断开了，文件最后几秒可能不完整。请换一个盘或腾出空间后再录。</p>");
+                                         "<p>The disk may be full or disconnected. Data recorded earlier is on disk, but the last moments (or the last minute, if the drive was unplugged) may be missing.</p>"
+                                         "<p>录音盘可能满了或者断开了。前面录的数据在盘上，但最后一小段可能没写进去；拔掉过硬盘的话请检查文件能否打开。请换一个盘或腾出空间后再录。</p>");
     bool writeErrorReported = false;    // Report once per recording.
     auto reportWriteFailure = [&](bool stopRun) {
         if (!SaveFile::takeWriteFailure() || writeErrorReported) return;
@@ -248,8 +248,8 @@ void SaveToDiskThread::run()
                                 state->triggerSet = false;
                                 state->recording = false;
                                 saveManager->closeAllSaveFiles();
-                                reportWriteFailure(true);   // Closing writes out the last buffer, which may be what fails.
                                 isRecording = false;
+                                reportWriteFailure(true);   // The last buffer is only written when files are closed.
 
                                 if (state->playTriggerSound->getValue()) {
                                     emit triggerEnd();

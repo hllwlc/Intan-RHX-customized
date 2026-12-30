@@ -459,6 +459,7 @@ void SaveFile::forceFlush()
     }
 
     if (!file->open(QIODevice::Append)) {
+        writeFailed = true;
         std::cerr << "SaveFile:: Cannot open file " << fileName.toStdString() << " for writing: " <<
                 qPrintable(file->errorString()) << '\n';
         if (file) delete file;
