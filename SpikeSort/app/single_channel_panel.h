@@ -56,6 +56,7 @@ signals:
 
 private:
     void refresh_units();
+    void place_cards();
 
     std::shared_ptr<StateStore> state_;
     Card* stats_card_;

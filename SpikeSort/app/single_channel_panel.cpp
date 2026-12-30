@@ -221,10 +221,14 @@ void SingleChannelPanel::refresh_units() {
     }
 }
 
-void SingleChannelPanel::refresh() {
-    // 没有放电时把单元卡的地方让给上面的图。小屏又打开了设置、放不下整页时也先收起单元卡，保住波形。
+// 没有放电时把单元卡的地方让给上面的图。小屏又打开了设置、放不下整页时也先收起单元卡，保住波形。
+void SingleChannelPanel::place_cards() {
     constexpr int kEnoughForCards = 480;
     unit_scroll_->setVisible(!cards_.empty() && window()->height() - mapTo(window(), QPoint(0, 0)).y() >= kEnoughForCards);
+}
+
+void SingleChannelPanel::refresh() {
+    place_cards();
     scope_->set_data(state_->scope(channel_, 15000));
     if (mid_.isValid() && mid_.elapsed() < 200) return;
     mid_.restart();
@@ -233,6 +237,7 @@ void SingleChannelPanel::refresh() {
     overlay_->set_waves(state_->channel_all_unit_waveforms(channel_), state_->raw_time(), state_->sample_rate());
     feature_->set_waves(state_->channel_detail(channel_, 600));
     refresh_units();
+    place_cards();  // 存小结只刷新这一次就截图，要按刚换好的卡片来
     const ChannelNoise n = state_->channel_noise(channel_);
     const QString name = QString::fromStdString(state_->channel_name(channel_));
     scope_card_->set_title(QStringLiteral("%1 连续波形").arg(name));
