@@ -427,6 +427,7 @@ void SorterModuleWindow::buildShortcuts() {
     key(QKeySequence(Qt::Key_Left), [this] { stepChannel(-1); });
     key(QKeySequence(Qt::Key_Right), [this] { stepChannel(1); });
     key(QKeySequence(Qt::Key_S), [this] { toggleStar(); });
+    key(QKeySequence::Close, [this] { close(); });
     key(QKeySequence::Find, [this] { search_->setFocus(); search_->selectAll(); });
     key(QKeySequence(Qt::Key_F11), [this] { demo_btn_->toggle(); });
     key(QKeySequence(Qt::Key_Escape), [this] {
