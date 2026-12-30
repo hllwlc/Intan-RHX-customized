@@ -3,6 +3,7 @@
 set -e
 cd "$(dirname "$0")/.."
 OUT=$(mktemp -d)
+trap 'rm -rf "$OUT"' EXIT  # 编译产物跑完就收走，不留在系统临时目录
 export TMPDIR="$OUT"  # 几套测试同时跑时，临时文件不互相覆盖
 FLAGS="-O2"; [ -n "$1" ] && FLAGS="-O1 -g -fsanitize=$1"
 CXX=${CXX:-c++}
