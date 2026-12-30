@@ -39,7 +39,6 @@ public:
 
 private:
     explicit SpikeSortModule(QObject* parent = nullptr);
-    ~SpikeSortModule() override;
     void ensureThread();
 
     static SpikeSortModule* inst_;
