@@ -21,8 +21,8 @@ struct FitResult {
     std::vector<float> projected;  // (N*D,) 调试/对拍用 PCA 投影
 };
 
-// features (N*W,) 行优先。prev_centers 上一轮单元中心（用于 unit_id 稳定对齐）。
-FitResult fit_model(const std::vector<float>& features, int N, int W,
+// snapshot (total*W,) 行优先。prev_centers 上一轮单元中心（用于 unit_id 稳定对齐）。
+FitResult fit_model(const std::vector<float>& snapshot, int total, int W,
                     ClusterMethod method, int max_units,
                     const std::vector<UnitCenter>& prev_centers, int32_t next_uid,
                     float confidence = 0.55f);

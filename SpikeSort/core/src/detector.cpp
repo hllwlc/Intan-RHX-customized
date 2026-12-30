@@ -16,6 +16,7 @@ DetectorParams DetectorParams::for_rate(double fs) {
     p.refractory_samples = scale(p.refractory_samples, 4);
     p.peak_search_window = scale(p.peak_search_window, 2);
     p.coincidence_window = scale(p.coincidence_window, 2);
+    p.coincidence_tail = scale(p.coincidence_tail, 8);
     return p;
 }
 
@@ -31,10 +32,12 @@ void StreamingDetector::adopt_stream(const StreamingDetector& o) {
     next_allowed_ts_ = o.next_allowed_ts_;
     recent_ = o.recent_;
     held_ = o.held_;
+    quiet_until_ = o.quiet_until_;
     artifacts_suppressed_.store(o.artifacts_suppressed_.load());
 }
 
-// 按时间排好后滑窗数「不同通道」，达到门槛的窗内事件整体剔除。
+// 按时间排好后滑窗数「不同通道」，达到门槛的窗内事件整体剔除；
+// 之后 coincidence_tail 内的零星事件是放大器恢复时的余波，也剔除。
 void StreamingDetector::filter_coincident(std::vector<SpikeSnippet>& snips, int num_channels, int64_t horizon) {
     if (!held_.empty()) {
         snips.insert(snips.begin(), std::make_move_iterator(held_.begin()), std::make_move_iterator(held_.end()));
@@ -62,11 +65,15 @@ void StreamingDetector::filter_coincident(std::vector<SpikeSnippet>& snips, int 
             if (--count[es[left].ch] == 0) --distinct;
             ++left;
         }
-        if (distinct >= min_hits)
+        if (distinct >= min_hits) {
             for (size_t k = std::max(left, marked); k <= right; ++k) {
                 if (es[k].idx >= 0) rejected[es[k].idx] = 1;
                 marked = k + 1;
             }
+            quiet_until_ = std::max(quiet_until_, es[right].ts + p_.coincidence_tail);
+        } else if (es[right].ts <= quiet_until_ && es[right].idx >= 0) {
+            rejected[es[right].idx] = 1;
+        }
     }
     auto pending = [&](const Entry& e) { return e.idx >= 0 && !rejected[e.idx] && e.ts + win >= horizon; };
     recent_.clear();  // 被扣住的峰下一块会重新参与，不放进来，免得数两次
@@ -98,6 +105,7 @@ void StreamingDetector::reset() {
     next_allowed_ts_.clear();
     recent_.clear();
     held_.clear();
+    quiet_until_ = INT64_MIN;
     artifacts_suppressed_.store(0);
 }
 
@@ -134,6 +142,7 @@ std::vector<SpikeSnippet> StreamingDetector::process_block(
         next_allowed_ts_.clear();
         recent_.clear();
         held_.clear();  // 断点之前没定论的峰和检波尾部一样丢弃
+        quiet_until_ = INT64_MIN;  // 时间戳可能从头计，旧的截止时刻作废
         comb_len = T;
         combined_ts_start = block.timestamp_start;
         min_cross_idx = p_.pre_samples;

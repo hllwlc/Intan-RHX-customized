@@ -12,15 +12,28 @@ namespace {
 
 constexpr float kTwoPi = 6.283185307179586f;
 constexpr float kRegCovar = 1e-2f;
+constexpr float kLargeNorm = 3.0f;     // 波形范数超过中位数这么多倍算“特大”（多半是刺激伪迹）
+constexpr float kSameUnit = 0.5f;      // 两次建模之间，模板相差不到这个比例才算同一个单元
+constexpr float kMinShare = 0.08f;     // 占比低于它的一类不单独成单元
 
 // PCA锛氬崗鏂瑰樊鐗瑰緛鍒嗚В鍙栧墠 D 涓绘垚鍒嗭紙涓?sklearn PCA 鏂瑰悜绛変环锛岀鍙蜂换鎰忥級銆?
 void pca_fit(const std::vector<float>& feats, int N, int W, int D,
              std::vector<float>& mean, std::vector<float>& comps, std::vector<float>& proj) {
     Eigen::Map<const Eigen::Matrix<float, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>
         X(feats.data(), N, W);
-    Eigen::VectorXf mu = X.colwise().mean();
-    Eigen::MatrixXf centered = X.rowwise() - mu.transpose();
-    Eigen::MatrixXf cov = (centered.transpose() * centered) / std::max(1, N - 1);
+    // 均值和主成分方向里压低特大波形的分量：范数超过上限 cap 的缩到 cap²/范数。
+    // 否则少数毫伏级的刺激伪迹会独占主成分，几十到一两百微伏的真单元全挤成一团。
+    // 没有特大波形时一个都不缩，和普通 PCA 相同。
+    const Eigen::VectorXf norm = X.rowwise().norm();
+    std::vector<float> order(norm.data(), norm.data() + N);
+    std::nth_element(order.begin(), order.begin() + N / 2, order.end());
+    const float cap = kLargeNorm * order[N / 2];
+    const Eigen::VectorXf scale = norm.unaryExpr([cap](float v) { return v > cap ? cap * cap / (v * v) : 1.0f; });
+    const Eigen::MatrixXf damped = scale.asDiagonal() * X;
+    const Eigen::VectorXf mu = damped.colwise().mean();
+    const Eigen::MatrixXf spread = damped.rowwise() - mu.transpose();
+    const Eigen::MatrixXf cov = (spread.transpose() * spread) / std::max(1, N - 1);
+    const Eigen::MatrixXf centered = X.rowwise() - mu.transpose();
     Eigen::SelfAdjointEigenSolver<Eigen::MatrixXf> es(cov);
     // 鐗瑰緛鍊煎崌搴忥紝鍙栨渶澶х殑 D 涓搴旂壒寰佸悜閲忋€?
     mean.assign(mu.data(), mu.data() + W);
@@ -223,14 +236,50 @@ float shifted_cosine(const float* a, const float* b, int W, int max_lag = 1) {
     return best;
 }
 
+// 两个模板相差的比例：允许错开 1 点，差的范数除以较大者的范数。形状或大小不同都会变大。
+float template_distance(const float* a, const float* b, int W) {
+    float best = 1e30f;
+    for (int lag = -1; lag <= 1; ++lag) {
+        float diff = 0.0f, na = 0.0f, nb = 0.0f;
+        for (int i = 1; i < W - 1; ++i) {
+            const float u = a[i], v = b[i + lag];
+            diff += (u - v) * (u - v); na += u * u; nb += v * v;
+        }
+        best = std::min(best, std::sqrt(diff / std::max(1e-9f, std::max(na, nb))));
+    }
+    return best;
+}
+
+// 去掉特大波形再建模：只在它们少到凑不成一个单元时才去（多了就留着，让它们自成一类）。
+std::vector<float> drop_rare_giants(const std::vector<float>& all, int total, int W, int few) {
+    if (total <= few) return all;
+    std::vector<float> norms(total);
+    for (int n = 0; n < total; ++n) {
+        const float* w = all.data() + static_cast<size_t>(n) * W;
+        norms[n] = std::sqrt(std::inner_product(w, w + W, w, 0.0f));
+    }
+    std::vector<float> order = norms;
+    std::nth_element(order.begin(), order.begin() + (total - few), order.end());
+    const float limit = kLargeNorm * order[total - few];
+    std::vector<float> kept;
+    kept.reserve(all.size());
+    for (int n = 0; n < total; ++n)
+        if (norms[n] <= limit) kept.insert(kept.end(), all.begin() + static_cast<size_t>(n) * W, all.begin() + static_cast<size_t>(n + 1) * W);
+    return kept;
+}
+
 }  // namespace
 
-FitResult fit_model(const std::vector<float>& features, int N, int W,
+FitResult fit_model(const std::vector<float>& snapshot, int total, int W,
                     ClusterMethod method, int max_units,
                     const std::vector<UnitCenter>& prev_centers, int32_t next_uid,
                     float confidence) {
     FitResult res;
     res.next_uid = next_uid;
+    if (total < 16 || W < 1) return res;
+    const std::vector<float> features =
+        drop_rare_giants(snapshot, total, W, std::max(6, static_cast<int>(kMinShare * total)));
+    const int N = static_cast<int>(features.size() / W);
     const int D = std::min(3, std::min(W, N));
     if (N < 16 || D < 1) return res;
 
@@ -238,7 +287,7 @@ FitResult fit_model(const std::vector<float>& features, int N, int W,
     pca_fit(features, N, W, D, mean, comps, proj);
     res.projected = proj;
 
-    const int min_count = std::max(6, static_cast<int>(0.08 * N));
+    const int min_count = std::max(6, static_cast<int>(kMinShare * N));
     const int max_k = std::min(max_units, std::max(1, N / 24));
 
     std::vector<float> means, vars, weights, centers;
@@ -338,22 +387,34 @@ FitResult fit_model(const std::vector<float>& features, int N, int W,
     std::vector<int32_t> used;
     auto is_used = [&](int32_t u) { return std::find(used.begin(), used.end(), u) != used.end(); };
     std::vector<int32_t> group_uid(ng, -1);
+    // 新旧单元对号：形状和大小一起比，从最像的一对开始配。同一道上常有形状相近、大小不同的单元，
+    // 只比形状会在每次重新建模时串号。
+    std::vector<int> group_rep(ng, -1);
+    for (int g = 0; g < ng; ++g)
+        for (int c : valid)
+            if (group[c] == g && (group_rep[g] < 0 || cnt[c] > cnt[group_rep[g]])) group_rep[g] = c;
+    while (true) {
+        float best = kSameUnit;
+        int best_group = -1;
+        int32_t best_uid = -1;
+        for (int g = 0; g < ng; ++g) {
+            if (group_uid[g] >= 0) continue;
+            for (const auto& uc : prev_centers) {
+                if (is_used(uc.first)) continue;
+                const float d = template_distance(nc[group_rep[g]].data(), uc.second.data(), W);
+                if (d < best) { best = d; best_group = g; best_uid = uc.first; }
+            }
+        }
+        if (best_group < 0) break;
+        group_uid[best_group] = best_uid;
+        used.push_back(best_uid);
+    }
     for (int g = 0; g < ng; ++g) {
-        int rep = -1;
-        for (int c : valid) if (group[c] == g) { rep = c; break; }
-        int32_t best_uid = -1; float best_cos = -1.0f;
-        for (const auto& uc : prev_centers) {
-            if (is_used(uc.first)) continue;
-            // 璺?refit 涓嶇敤骞呭€兼瘮锛圥CA 鍩哄彉鍖栬嚧閲嶅缓骞呭€兼紓绉伙級锛屼粎浣嶇Щ浣欏鸡銆?
-            float cos = shifted_cosine(nc[rep].data(), uc.second.data(), W);
-            if (cos > best_cos) { best_cos = cos; best_uid = uc.first; }
-        }
-        if (best_uid >= 0 && best_cos >= 0.85f) {
-            group_uid[g] = best_uid; used.push_back(best_uid);
-        } else {
-            while (is_used(next_uid)) next_uid++;
-            group_uid[g] = next_uid; used.push_back(next_uid); next_uid++;
-        }
+        if (group_uid[g] >= 0) continue;
+        while (is_used(next_uid)) next_uid++;
+        group_uid[g] = next_uid;
+        used.push_back(next_uid);
+        next_uid++;
     }
     for (int c : valid) comp_uid[c] = group_uid[group[c]];
 
@@ -390,11 +451,7 @@ FitResult fit_model(const std::vector<float>& features, int N, int W,
         }
     }
     // 姣忎釜 uid 鍙瓨涓€涓ā鏉匡紙鍚堝苟缁勫彇浠ｈ〃绨囨尝褰級锛屼緵绱Н瀵归綈銆?
-    for (int g = 0; g < ng; ++g) {
-        int rep = -1;
-        for (int c : valid) if (group[c] == g) { rep = c; break; }
-        res.unit_centers.emplace_back(group_uid[g], nc[rep]);
-    }
+    for (int g = 0; g < ng; ++g) res.unit_centers.emplace_back(group_uid[g], nc[group_rep[g]]);
     res.next_uid = next_uid;
     res.ok = true;
     return res;

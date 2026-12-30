@@ -34,6 +34,7 @@
 #include <QString>
 #include <QFile>
 #include <QDataStream>
+#include <atomic>
 #include <vector>
 #include <string>
 #include "signalsources.h"
@@ -75,7 +76,11 @@ public:
     inline int64_t getNumBytesWritten() const { return numBytesWritten; }
     inline void resetNumBytesWritten() { numBytesWritten = 0; }
 
+    // True once if any write to any save file has failed since the last call (disk full, drive unplugged...).
+    static bool takeWriteFailure() { return writeFailed.exchange(false); }
+
 private:
+    static std::atomic<bool> writeFailed;
     int bufferSize;
     int bufferSizeMinus4;
     int bufferSizeMinus2;

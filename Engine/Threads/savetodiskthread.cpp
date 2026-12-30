@@ -28,10 +28,13 @@
 //
 //------------------------------------------------------------------------------
 #include <QElapsedTimer>
+#include <QFileInfo>
+#include <QStorageInfo>
 #include "abstractrhxcontroller.h"
 #include "intanfilesavemanager.h"
 #include "filepersignaltypesavemanager.h"
 #include "fileperchannelsavemanager.h"
+#include "savefile.h"
 #include "savetodiskthread.h"
 
 SaveToDiskThread::SaveToDiskThread(WaveformFifo* waveformFifo_, SystemState* state_, QObject *parent) :
@@ -69,7 +72,11 @@ void SaveToDiskThread::updateTriggerWaveformPointers()
 void SaveToDiskThread::run()
 {
     const int NumSamples = RHXDataBlock::samplesPerDataBlock(state->getControllerTypeEnum());
-    int bytesPerMinute = 0;
+    double bytesPerMinute = 0.0;    // exceeds the range of int at 1024 channels, 30 kS/s
+    const QString writeErrorMessage = tr("<b>Recording stopped: cannot write to disk / 写盘失败，已停止录音</b>"
+                                         "<p>The disk may be full or disconnected. Data recorded before this point has been saved.</p>"
+                                         "<p>录音盘可能满了或者断开了。停止之前的数据已经存下。请换一个盘或腾出空间后再录。</p>");
+    bool writeErrorReported = false;
     const QString saveFileErrorMessage = "Could not open save file(s). Please check that the provided filename is valid, the provided path location exists, and that the location doesn't require elevated permissions to write to.";
     updateTriggerWaveformPointers();
 
@@ -110,8 +117,10 @@ void SaveToDiskThread::run()
                 bool lastRead = (playbackBlocks - blocksWritten) == 1;
                 //bool lastRead = true;
 
+                if (!state->recording) writeErrorReported = false;
                 if (!isRecording && state->recording) {     // Manual start recording.
 //                    cout << "MANUAL START RECORD" << EndOfLine;
+                    SaveFile::takeWriteFailure();   // Forget any failure left over from the previous recording.
                     if (!saveManager->openAllSaveFiles()) {
                         emit error(saveFileErrorMessage);
                         emit sendSetCommand("RunMode", "Stop");
@@ -144,6 +153,7 @@ void SaveToDiskThread::run()
                             state->triggered = true;
                             state->triggerSet = false;
                             state->recording = true;
+                            SaveFile::takeWriteFailure();
                             if (!saveManager->openAllSaveFiles()) {
                                 emit error(saveFileErrorMessage);
                                 emit sendSetCommand("RunMode", "Stop");
@@ -194,6 +204,12 @@ void SaveToDiskThread::run()
                     if (isRecording) {
                         // Save new data to disk.
                         int64_t totalBytesWritten = saveManager->writeToSaveFiles(NumSamples);
+                        if (SaveFile::takeWriteFailure() && !writeErrorReported) {
+                            // Without this check, RHX keeps showing "recording" while every new sample is lost.
+                            writeErrorReported = true;
+                            emit error(writeErrorMessage);
+                            emit sendSetCommand("RunMode", "Stop");
+                        }
                         if (statusBarUpdateTimer.elapsed() >= 250) {  // Update status bar every 250 msec.
                             setStatusBarRecording(bytesPerMinute, saveManager->saveFileDateTimeStamp(), totalBytesWritten);
                             statusBarUpdateTimer.restart();
@@ -427,11 +443,23 @@ void SaveToDiskThread::setStatusBarRecording(double bytesPerMinute, const QStrin
         break;
     }
 
+    // Look up free space only every 5 seconds; it can be slow on network drives.
+    if (!freeSpaceTimer.isValid() || freeSpaceTimer.elapsed() > 5000) {
+        const QStorageInfo disk(QFileInfo(state->filename->getFullFilename()).absolutePath());
+        freeDiskBytes = disk.isValid() ? disk.bytesAvailable() : -1;
+        freeSpaceTimer.start();
+    }
+    QString space;
+    if (freeDiskBytes >= 0 && bytesPerMinute > 0.0) {
+        space = tr("  Disk free / 磁盘剩余: ") + QString::number(freeDiskBytes / (1024.0 * 1024.0 * 1024.0), 'f', 1) +
+                tr(" GB, about ") + QString::number(freeDiskBytes / bytesPerMinute, 'f', 0) + tr(" min left.");
+    }
+
     emit setStatusBar(tr("Saving data to ") + statusFilename +
                       ".  (" + QString::number(bytesPerMinute / (1024.0 * 1024.0), 'f', 1) +
                       tr(" MB/minute.  File size may be reduced by disabling unused inputs.)  "
                          "Total data saved: ") + QString::number(totalBytesSaved / (1024.0 * 1024.0), 'f', 1) +
-                      tr(" MB."));
+                      tr(" MB.") + space);
     emit setTimeLabel(timeString);
 }
 

@@ -138,6 +138,26 @@ static void t_accuracy() {
     }
 }
 
+static void t_identity() {
+    std::printf("形状相同、大小不同的两个单元，重新建模后不串号\n");
+    std::mt19937 rng(5); std::normal_distribution<float> g(0, 6); std::uniform_real_distribution<float> u(0, 1);
+    const int N = 512, W = 60; std::vector<UnitCenter> prev; int32_t next = 1; std::set<int32_t> big, small; int bad = 0;
+    for (int fit = 0; fit < 40; ++fit) {
+        const float share = fit % 2 ? 0.8f : 0.2f;  // 两个单元谁放得多，每次都不一样
+        std::vector<float> x; std::vector<int> kind;
+        for (int n = 0; n < N; ++n) { const int k = u(rng) < share; kind.push_back(k); const float a = (k ? 1.6f : 0.75f) * (1 + 0.05f * (u(rng) - .5f)); for (int w = 0; w < W; ++w) x.push_back(a * shape(0, w) + g(rng)); }
+        const FitResult r = fit_model(x, N, W, ClusterMethod::Gmm, 4, prev, next);
+        if (!r.ok) { ++bad; continue; }
+        next = r.next_uid;
+        for (const auto& c : r.unit_centers) { bool known = false; for (auto& p : prev) if (p.first == c.first) { p = c; known = true; } if (!known) prev.push_back(c); }
+        RollingModel m; m.set_params(r.params); std::map<int32_t, int> v[2];
+        for (int n = 0; n < N; ++n) ++v[kind[n]][m.predict(&x[size_t(n) * W])];
+        auto top = [](const std::map<int32_t, int>& q) { return std::max_element(q.begin(), q.end(), [](auto& a, auto& b) { return a.second < b.second; })->first; };
+        small.insert(top(v[0])); big.insert(top(v[1]));
+    }
+    CHECK(bad == 0 && big.size() == 1 && small.size() == 1 && *big.begin() != *small.begin(), "重新建模 40 次，大单元用过 %zu 个编号、小单元 %zu 个", big.size(), small.size());
+}
+
 static void t_switch() {
     std::printf("换算法不丢峰、新旧单元不混计\n");
     const int C = 8;
@@ -248,6 +268,27 @@ static void t_bad() {
     CHECK(std::fabs(g.global_noise - 5) < 0.4, "噪声中位数 %.2f µV（真值 5）", g.global_noise);
     CHECK(g.units_good + g.units_provisional >= C, "好道上合格 %d 个、暂定 %d 个", g.units_good, g.units_provisional);
 
+    // 接头松掉、没接电极占到一半以上时，好道不能被连累
+    auto judge = [](const std::vector<float>& gain) {
+        const int n = static_cast<int>(gain.size());
+        auto s3 = std::make_shared<app::StateStore>(n);
+        auto src3 = std::make_unique<QueueSource>(n); auto* q3 = src3.get();
+        app::Worker w3(s3, std::move(src3)); w3.start();
+        Synth z(n, 5, 0, 11); z.gain = gain;
+        for (int i = 0; i < 234 * 3; ++i) q3->push(z.block());
+        settle(q3);
+        std::string o; for (int c = 0; c < n; ++c) o += s3->channel_bad(c) ? 'x' : '.';
+        return o;
+    };
+    std::string got = judge({2, 2, 2, 2, 2, 2, 2, 2, 400, 400, 400, 400, 400, 400, 400, 400});
+    CHECK(got == "........xxxxxxxx", "8 道好、8 道松掉乱跳：%s", got.c_str());
+    got = judge({2, 1, 2, 3, 2, 60, 60, 60, 60, 60, 60, 60});
+    CHECK(got == ".....xxxxxxx", "5 道好、7 道松掉：%s", got.c_str());
+    got = judge({.48f, .48f, .48f, .48f, .48f, .48f, .48f, 2, 2, 1, 2, 3});
+    CHECK(got == "xxxxxxx.....", "7 道没接电极（2.4 µV）、5 道好：%s", got.c_str());
+    got = judge({20, 24, 18, 22, 20, 16, 25, 20});
+    CHECK(got == "........", "全体噪声都偏大（皮层电极，约 100 µV）时不误判：%s", got.c_str());
+
     for (float mult : {3.5f, 4.5f}) {
         auto s2 = std::make_shared<app::StateStore>(C);
         auto src2 = std::make_unique<QueueSource>(C); auto* q2 = src2.get();
@@ -284,6 +325,7 @@ static void t_artifact() {
         std::vector<float> th(C2, -30);
         auto all = quiet(0, C2, 128 * 12);
         for (int c = 0; c < 8; ++c) all.row(c)[128 * 5 + phase + (c < 4 ? 0 : 4)] = -100;  // 半数通道
+        all.row(13)[128 * 5 + phase + 60] = -90;                                            // 伪迹后 2 毫秒的余波
         all.row(12)[128 * 8 + phase] = -300;                                                // 单道大峰
         std::vector<int64_t> a, b;
         for (int k = 0; k < 12; ++k) {
@@ -294,10 +336,58 @@ static void t_artifact() {
         for (auto& s : whole.process_block(all, th)) b.push_back(s.timestamp * 100 + s.channel_index);
         std::sort(a.begin(), a.end()); std::sort(b.begin(), b.end());
         differ += a != b;
-        for (auto v : a) leaked += v % 100 < 8;
+        for (auto v : a) leaked += v % 100 < 8 || v % 100 == 13;
         lost += std::none_of(a.begin(), a.end(), [](int64_t v) { return v % 100 == 12; });
     }
     CHECK(leaked == 0 && lost == 0 && differ == 0, "128 种块内相位：漏剔 %d 个、误删单道大峰 %d 次、与整段结果不同 %d 次", leaked, lost, differ);
+}
+
+// 每秒一次电刺激：双相脉冲打满量程，随后几毫秒回落（ring：回落时来回振荡）；各道幅度不同。
+static void add_stim(WaveformBlock& b, bool ring) {
+    for (int i = 0; i < b.block_len; ++i) {
+        const double ms = ((b.timestamp_start + i) % 30000) / 30.0;
+        if (b.timestamp_start + i < 30000 || ms > 12) continue;
+        for (int c = 0; c < b.num_channels; ++c) {
+            const double far = 1.0 / (1 + 0.1 * c);
+            b.row(c)[i] += static_cast<float>(far * (ms < .2 ? -6000 : ms < .4 ? 6000 : 1500 * std::exp(-(ms - .4) / 1.5) * (ring ? std::cos((ms - .4) * 2.2) : 1.0)));
+        }
+    }
+}
+
+static void t_stim() {
+    std::printf("边刺激边分选\n");
+    const int C = 8;
+    for (int reject = 0; reject < 2; ++reject) {
+        OnlineSorter s; s.set_coincident_rejection(reject == 1);
+        Synth y(C, 5, 20, 17);
+        std::vector<float> thr(C, -22.5f);
+        std::map<std::pair<int, int>, std::array<int, 2>> vote;
+        std::vector<SpikeSnippet> all;
+        for (int i = 0; i < 234 * 40; ++i) {
+            auto b = y.block(); add_stim(b, reject == 1);
+            auto o = s.process_block(b, thr);
+            if (i % 16 == 0) s.wait_fit();
+            for (auto& x : o) if (x.timestamp > 15 * 30000) all.push_back(std::move(x));
+        }
+        std::vector<std::vector<Truth>> by(C);
+        for (auto& t : y.truth) by[t.ch].push_back(t);
+        size_t hit = 0, agree = 0, tail = 0;
+        for (auto& x : all) {
+            bool real = false;
+            for (auto& t : by[x.channel_index])
+                if (std::llabs(t.ts - x.timestamp) <= 8) { real = true; ++hit; if (x.unit_id) vote[{x.channel_index, x.unit_id}][t.k]++; break; }
+            tail += !real && x.timestamp % 30000 < 150;
+        }
+        for (auto& v : vote) agree += std::max(v.second[0], v.second[1]);
+        CHECK(agree > 0.93 * hit, "%s：两类放电归类一致 %.1f%%", reject ? "伪迹带余振，开抑制同步伪迹" : "单个大伪迹，没开抑制", 100.0 * agree / hit);
+        if (reject) CHECK(tail == 0, "刺激后 5 毫秒内的余波也没留下（剩 %zu 个）", tail);
+    }
+    // 停采再开，时间戳从头计：旧的截止时刻不能把新数据挡掉
+    DetectorParams p; p.reject_coincident = true; StreamingDetector d(p);
+    std::vector<float> thr(C, -30); int kept = 0;
+    for (int b = 0; b < 20; ++b) { auto x = quiet(9000000 + b * 128, C); if (b == 18) for (int c = 0; c < C; ++c) x.row(c)[60] = -400; d.process_block(x, thr); }
+    for (int b = 0; b < 20; ++b) { auto x = quiet(b * 128, C); if (b == 10) x.row(2)[60] = -200; kept += static_cast<int>(d.process_block(x, thr).size()); }
+    CHECK(kept == 1, "重新开始采集后单道放电照常检出（%d 个）", kept);
 }
 
 static void t_trigger() {
@@ -438,8 +528,8 @@ void t_wide_and_layout();
 // 不带参数跑全部；带组名（可多个）只跑那几组，run_tests.sh 用它并行。
 int main(int argc, char** argv) {
     const std::vector<std::pair<std::string, void (*)()>> groups = {
-        {"lifetime", t_lifetime}, {"accuracy", t_accuracy}, {"switch", t_switch}, {"rates", t_rates},
-        {"grading", t_grading}, {"bad", t_bad}, {"artifact", t_artifact}, {"trigger", t_trigger}, {"log", t_log},
+        {"lifetime", t_lifetime}, {"accuracy", t_accuracy}, {"identity", t_identity}, {"switch", t_switch}, {"rates", t_rates},
+        {"grading", t_grading}, {"bad", t_bad}, {"artifact", t_artifact}, {"stim", t_stim}, {"trigger", t_trigger}, {"log", t_log},
         {"clock", t_clock}, {"summary", t_summary}, {"gap", t_gap_summary}, {"map", t_map}, {"correlograms", t_correlograms},
         {"peri", t_peri_stimulus}, {"response", t_response_store}, {"live", t_live_views}, {"spectrum", t_spectrum}, {"wide", t_wide_and_layout},
     };

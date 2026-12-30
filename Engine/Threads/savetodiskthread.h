@@ -32,6 +32,7 @@
 #define SAVETODISKTHREAD_H
 
 #include <QObject>
+#include <QElapsedTimer>
 #include <QThread>
 #include <atomic>
 #include "waveformfifo.h"
@@ -82,6 +83,8 @@ private:
     WaveformFifo* waveformFifo;
     SystemState* state;
     SaveManager* saveManager;
+    QElapsedTimer freeSpaceTimer;
+    qint64 freeDiskBytes = -1;
 
     volatile bool keepGoing;
     volatile bool running;

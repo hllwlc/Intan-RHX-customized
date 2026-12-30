@@ -225,7 +225,7 @@ QWidget* SorterModuleWindow::buildSettings() {
     connect(multiplier_spin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, &SorterModuleWindow::onThresholdEdited);
     connect(threshold_spin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, &SorterModuleWindow::onThresholdEdited);
     artifact_reject_check_ = new QCheckBox(QStringLiteral("剔除同步伪迹"), box);
-    artifact_reject_check_->setToolTip(QStringLiteral("0.6 毫秒内超过一半通道同时过阈，判为电刺激或共模干扰，整批剔除"));
+    artifact_reject_check_->setToolTip(QStringLiteral("0.6 毫秒内超过一半通道同时过阈，判为电刺激或共模干扰，连同之后 3 毫秒内的余波整批剔除。做电刺激时请勾上"));
     connect(artifact_reject_check_, &QCheckBox::toggled, this, [this](bool on) {
         if (worker_) worker_->set_artifact_rejection(on);
         saveSettings();
