@@ -84,6 +84,8 @@ QPushButton, QToolButton {
     background-color: #16283a; color: #dce8f4;
     border: 1px solid #344b60; border-radius: 5px; padding: 4px 12px; min-height: 20px;
 }
+QWidget#TopBar QPushButton, QWidget#TopBar QToolButton { padding: 4px 9px; }
+QWidget#TopBar QToolButton#Arrow { padding: 4px 2px; }
 QPushButton:hover, QToolButton:hover { background-color: #1b3547; border-color: #51838b; }
 QPushButton:pressed, QToolButton:pressed { background-color: #215965; }
 QPushButton:checked, QToolButton:checked { background-color: #174a50; border-color: #65f4da; color: #b8fff2; }

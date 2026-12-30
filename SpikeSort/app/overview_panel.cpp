@@ -261,7 +261,11 @@ OverviewPanel::OverviewPanel(std::shared_ptr<StateStore> state, QWidget* parent)
 }
 
 // 屏幕矮的时候先保当前通道的细节，活跃榜让位（逐通道页里也有「最活跃」）。
-void OverviewPanel::resizeEvent(QResizeEvent*) { list_card_->setVisible(height() >= 690); }
+// 矮屏让位：先收活跃榜，再收指标条，阵列、点阵和当前通道始终留着。
+void OverviewPanel::resizeEvent(QResizeEvent*) {
+    list_card_->setVisible(height() >= 690);
+    for (KpiTile* t : {rate_, active_, units_, noise_, bad_, health_}) t->setVisible(height() >= 500);
+}
 
 void OverviewPanel::set_state(std::shared_ptr<StateStore> state) {
     state_ = std::move(state);

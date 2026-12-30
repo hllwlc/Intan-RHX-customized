@@ -20,7 +20,7 @@ constexpr float kPulseTau = 0.16f;      // 闪光衰减时间常数（秒）
 }
 
 ArrayScene::ArrayScene(QWidget* parent) : QWidget(parent) {
-    setMinimumSize(360, 150);
+    setMinimumSize(360, 120);
     setMouseTracking(true);
     setCursor(Qt::OpenHandCursor);
     prepare_sprites();

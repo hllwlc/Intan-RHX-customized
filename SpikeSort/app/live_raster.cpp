@@ -17,7 +17,7 @@ const QRgb kRowBg = qRgb(8, 20, 33), kRowAlt = qRgb(11, 26, 41), kRowBad = qRgb(
 }
 
 LiveRaster::LiveRaster(std::shared_ptr<StateStore> state, QWidget* parent) : QWidget(parent), state_(std::move(state)) {
-    setMinimumSize(360, 170);
+    setMinimumSize(360, 110);
     setMouseTracking(true);
 }
 

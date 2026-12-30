@@ -91,7 +91,7 @@ SorterModuleWindow::SorterModuleWindow(std::shared_ptr<app::StateStore> state,
     setupUi();
     loadSettings();
     resize(1440, 900);
-    setMinimumSize(1180, 700);
+    setMinimumSize(1230, 640);  // 1080p 笔记本开 150% 缩放、扣掉标题栏和任务栏后剩 1280×640
     selectChannel(0);
 
     timer_ = new QTimer(this);
@@ -170,6 +170,7 @@ QWidget* SorterModuleWindow::buildTopBar() {
     connect(completer_, QOverload<const QString&>::of(&QCompleter::activated), this, [this](const QString& t) { findChannel(t); });
     h->addWidget(search_);
     auto* next = tool(QStringLiteral("›"), QStringLiteral("下一个通道（→）"), false);
+    for (auto* b : {prev, next}) { b->setObjectName("Arrow"); b->setFixedWidth(30); }
     connect(prev, &QToolButton::clicked, this, [this] { stepChannel(-1); });
     connect(next, &QToolButton::clicked, this, [this] { stepChannel(1); });
     star_btn_ = tool(QStringLiteral("☆"), QStringLiteral("关注这个通道（S）。关注的通道可在「逐通道」页一起看"), true);
@@ -537,7 +538,10 @@ void SorterModuleWindow::updateSettingControls() {
     max_clusters_label_->setVisible(kmeans);
     max_clusters_spin_->setVisible(kmeans);
     const QString name = name_edit_->text().trimmed().isEmpty() ? QString::fromUtf8(kDefaultTitle) : name_edit_->text().trimmed();
-    title_label_->setText(name);
+    // 名字再长也不能把顶栏撑开
+    title_label_->ensurePolished();
+    title_label_->setText(title_label_->fontMetrics().elidedText(name, Qt::ElideRight, 210));
+    title_label_->setToolTip(name);
     setWindowTitle(name + QStringLiteral(" — Spike Sort"));
 }
 
