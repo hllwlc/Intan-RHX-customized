@@ -25,7 +25,8 @@ struct ModelParams {
     std::vector<float> centers;         // (K*D,) KMeans
     std::vector<int32_t> comp_uid;      // (K,) 分量->unit_id
     float confidence = 0.55f;
-    float reject_radius = 1.0f;
+    float reject_radius = 1.0f;         // 旧字段，仅在 reject_radii 为空时使用
+    std::vector<float> reject_radii;    // (K,) KMeans 各簇拒绝半径，单位同 PCA 坐标（µV）
 };
 
 class RollingModel {

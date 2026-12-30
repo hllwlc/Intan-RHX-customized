@@ -31,7 +31,8 @@ int32_t RollingModel::predict(const float* feature, std::vector<float>* projecte
             float dist = std::sqrt(s);
             if (dist < best_dist) { best_dist = dist; best = k; }
         }
-        if (best_dist > p.reject_radius) return 0;
+        const float radius = p.reject_radii.empty() ? p.reject_radius : p.reject_radii[best];
+        if (best_dist > radius) return 0;
         return p.comp_uid[best];
     }
 

@@ -1,6 +1,7 @@
 #include "spike_sort_module.h"
 
 #include <QAction>
+#include <QCoreApplication>
 #include <QWidget>
 
 #include "controllerinterface.h"
@@ -13,6 +14,8 @@ namespace spikesort {
 SpikeSortModule* SpikeSortModule::inst_ = nullptr;
 
 SpikeSortModule::SpikeSortModule(QObject* parent) : QObject(parent) {}
+
+SpikeSortModule::~SpikeSortModule() { stopThreads(); }
 
 SpikeSortModule* SpikeSortModule::instance() {
     if (!inst_) inst_ = new SpikeSortModule();
@@ -34,12 +37,27 @@ void SpikeSortModule::ensureThread() {
     if (thread_) return;
     thread_ = std::make_unique<SorterDataThread>(ci_->getWaveformFifo(), sysState_, nullptr);
     state_ = std::make_shared<app::StateStore>(thread_->numChannels());
+    state_->set_channels(thread_->channelNames(), thread_->sampleRate());
+    // 重新扫描头台后刷新通道名和缓冲地址（同样道数换端口也会触发）。
+    connect(ci_, &ControllerInterface::rescanFinished, this, [this] { if (thread_) thread_->refreshLayout(); });
+    // aboutToQuit 在事件循环结束时发出，早于 BoardSelectDialog 释放 ControllerInterface。
+    connect(qApp, &QCoreApplication::aboutToQuit, this, &SpikeSortModule::stopThreads);
     thread_->start();  // 常驻：未开窗时 dummy-drain
+}
+
+void SpikeSortModule::stopThreads() {
+    if (window_) window_->stopSorting();
+    if (thread_) {
+        thread_->stopThread();
+        thread_->wait();
+    }
 }
 
 void SpikeSortModule::showWindow() {
     if (!window_) {
-        window_ = new SorterModuleWindow(state_, thread_.get(), parentWidget_);
+        window_ = new SorterModuleWindow(state_, thread_.get(), sysState_, parentWidget_);
+        connect(ci_->saveThread(), &SaveToDiskThread::sorterTriggerRecorded, window_, &SorterModuleWindow::onRecordingTriggered,
+                Qt::QueuedConnection);
     }
     window_->show();
     window_->raise();

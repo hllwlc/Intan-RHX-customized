@@ -67,6 +67,8 @@ signals:
     void error(QString);
     void triggerStart();
     void triggerEnd();
+    // SpikeSort: time zero of each triggered file; newSegment is false when a long recording rolls over to a new file.
+    void sorterTriggerRecorded(qint64 timeStampOffset, QString fileDateTimeStamp, bool newSegment);
 
 public slots:
     void saveLiveNote(const QString& note);

@@ -1,0 +1,28 @@
+// 电极构型表：原生通道名 -> 平面坐标（µm）。CSV 与 Python 版 docs/channel-mapping.md 兼容，
+// 这里只用「原生通道名 / x / y」三列，其余列忽略。
+#ifndef APP_CHANNEL_MAP_H
+#define APP_CHANNEL_MAP_H
+
+#include <map>
+#include <string>
+
+namespace app {
+
+struct ChannelPos { double x = 0.0, y = 0.0; };
+
+class ChannelMap {
+public:
+    // 解析整张表；任何一行有问题都整体拒绝并在 err 里写明行号，原表保持不变。
+    bool parse(const std::string& csv, std::string& err);
+    void clear() { pos_.clear(); }
+    bool empty() const { return pos_.empty(); }
+    size_t size() const { return pos_.size(); }
+    const ChannelPos* find(const std::string& name) const;
+
+private:
+    std::map<std::string, ChannelPos> pos_;  // 键为大写原生名
+};
+
+}  // namespace app
+
+#endif  // APP_CHANNEL_MAP_H

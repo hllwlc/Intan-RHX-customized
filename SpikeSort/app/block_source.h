@@ -25,6 +25,8 @@ public:
     virtual double sample_rate() const = 0;
     virtual int num_channels() const = 0;
     virtual int64_t dropped() const = 0;
+    // 已收到、还没处理的块数；持续增长说明算不过来。
+    virtual int queued() const { return 0; }
 
     // 可选：接收缓冲（仅 TCP 源有意义）。
     virtual void set_recv_buffer_bytes(int /*bytes*/) {}

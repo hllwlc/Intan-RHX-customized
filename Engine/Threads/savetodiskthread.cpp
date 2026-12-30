@@ -86,6 +86,7 @@ void SaveToDiskThread::run()
         //int64_t totalBytesWritten = 0;
 
         int64_t blocksWritten = 0;
+        qint64 sorterTimeStampOffset = 0;
 
         double glitchIgnoreInSeconds = 0.2;     // time period following trigger in which glitches in trigger are ignored
         int glitchThreshold = ceil(glitchIgnoreInSeconds * state->sampleRate->getNumericValue());
@@ -157,6 +158,10 @@ void SaveToDiskThread::run()
                                 bytesPerMinute = saveManager->bytesPerMinute();
 
                                 saveManager->setTimeStampOffset(waveformFifo->getTimeStamp(WaveformFifo::ReaderDisk, triggerTimeIndex));
+                                if (state->sorterTriggerArmed) {
+                                    sorterTimeStampOffset = (qint32) waveformFifo->getTimeStamp(WaveformFifo::ReaderDisk, triggerTimeIndex);
+                                    emit sorterTriggerRecorded(sorterTimeStampOffset, saveManager->saveFileDateTimeStamp(), true);
+                                }
                                 int preTriggerBufferSamples =
                                         ceil(((double) state->preTriggerBuffer->getValue()) *
                                              state->sampleRate->getNumericValue());
@@ -242,6 +247,9 @@ void SaveToDiskThread::run()
                                     } else {
                                         totalSamplesInFile = 0;
                                         bytesPerMinute = saveManager->bytesPerMinute();
+                                        if (state->sorterTriggerArmed && state->triggered) {
+                                            emit sorterTriggerRecorded(sorterTimeStampOffset, saveManager->saveFileDateTimeStamp(), false);
+                                        }
                                     }
                                 }
                             }
@@ -353,6 +361,10 @@ bool SaveToDiskThread::isActive() const
 // Returns -1 if no trigger is found in numSamples.
 int SaveToDiskThread::findTrigger(int numSamples, FindTriggerMode mode)
 {
+    if (state->sorterTriggerArmed) {    // Trigger supplied by the SpikeSort module
+        return ((mode == FindTriggerBegin) == state->sorterTriggerActive.load()) ? 0 : -1;
+    }
+
     int triggerTimeIndex = -1;
     bool triggerPolarityHigh = (mode == FindTriggerBegin) ? triggerOnHigh : !triggerOnHigh;
 
@@ -425,6 +437,11 @@ void SaveToDiskThread::setStatusBarRecording(double bytesPerMinute, const QStrin
 
 void SaveToDiskThread::setStatusBarWaitForTrigger()
 {
+    if (state->sorterTriggerArmed) {
+        emit setStatusBar(tr("Waiting for Spike Sort to detect activity..."));
+        emit setTimeLabel("00:00:00");
+        return;
+    }
     QString polarity = state->triggerPolarity->getValue().toLower();
     emit setStatusBar(tr("Waiting for logic ") + polarity + tr(" trigger on ") +
                       state->triggerSource->getValue().toUpper() + "...");

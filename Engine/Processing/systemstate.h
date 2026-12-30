@@ -31,6 +31,7 @@
 #ifndef SYSTEMSTATE_H
 #define SYSTEMSTATE_H
 
+#include <atomic>
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QFile>
@@ -186,6 +187,9 @@ public:
     bool recording;
     bool triggerSet;
     bool triggered;
+    // SpikeSort 模块的放电触发：armed 时录盘线程看 active，不看数字/模拟触发通道。
+    std::atomic<bool> sorterTriggerArmed{false};
+    std::atomic<bool> sorterTriggerActive{false};
     DiscreteItemList* triggerSource;
     DiscreteItemList* triggerPolarity;
     DoubleRangeItem* triggerAnalogVoltageThreshold;

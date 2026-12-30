@@ -9,6 +9,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <string>
 #include <vector>
 
 #include "state_store.h"
@@ -34,11 +35,15 @@ signals:
 protected:
     void paintEvent(QPaintEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
 private:
     int channel_at(const QPoint& pos) const;
     std::shared_ptr<StateStore> state_;
     std::vector<float> rates_;
     std::vector<int> units_;
+    std::vector<char> bad_;
+    std::vector<std::string> names_;
+    std::vector<QString> labels_;
     std::set<int> active_;
     int cols_ = 8, rows_ = 4;
 };
@@ -49,11 +54,13 @@ class RowOverlay : public QWidget {
 public:
     explicit RowOverlay(QWidget* parent = nullptr);
     void set_data(std::vector<LabeledWave> waves, float threshold);
+    void set_samples_per_ms(float v) { fs_per_ms_ = v; }
 protected:
     void paintEvent(QPaintEvent* event) override;
 private:
     std::vector<LabeledWave> waves_;
     float threshold_ = -50.0f;
+    float fs_per_ms_ = 30.0f;
 };
 
 // 行内特征散点（绘制控件）
@@ -143,6 +150,7 @@ private:
     int top_n_ = 0;
     int grid_size_ = 32;
     QElapsedTimer refresh_timer_;
+    int last_n_ = -1;
     bool sorted_only_ = false;
     bool click_select_ = false;
     std::vector<int> clicked_channels_;

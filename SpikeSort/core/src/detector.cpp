@@ -5,6 +5,77 @@
 
 namespace sorter {
 
+DetectorParams DetectorParams::for_rate(double fs) {
+    DetectorParams p;
+    if (fs <= 0.0) return p;
+    const double k = fs / 30000.0;
+    auto scale = [k](int n, int lo) { return std::max(lo, static_cast<int>(std::lround(n * k))); };
+    p.pre_samples = scale(p.pre_samples, 4);
+    p.post_samples = scale(p.post_samples, 8);
+    p.refractory_samples = scale(p.refractory_samples, 4);
+    p.peak_search_window = scale(p.peak_search_window, 2);
+    p.coincidence_window = scale(p.coincidence_window, 2);
+    return p;
+}
+
+void StreamingDetector::adopt_stream(const StreamingDetector& o) {
+    if (o.tail_len_ != tail_len_ || o.p_.pre_samples != p_.pre_samples) return;
+    tail_ = o.tail_;
+    tail_channels_ = o.tail_channels_;
+    tail_len_actual_ = o.tail_len_actual_;
+    tail_ts_start_ = o.tail_ts_start_;
+    tail_end_ts_ = o.tail_end_ts_;
+    next_cross_ts_ = o.next_cross_ts_;
+    channel_indices_ = o.channel_indices_;
+    next_allowed_ts_ = o.next_allowed_ts_;
+    recent_ = o.recent_;
+    artifacts_suppressed_.store(o.artifacts_suppressed_.load());
+}
+
+// 按时间排好后滑窗数「不同通道」，达到门槛的窗内事件整体剔除。
+void StreamingDetector::filter_coincident(std::vector<SpikeSnippet>& snips, int num_channels) {
+    if (!p_.reject_coincident || snips.empty() || num_channels < p_.coincidence_min_channels) return;
+    const int min_hits = std::max(6, static_cast<int>(std::ceil(p_.coincidence_ratio * num_channels)));
+    const int64_t win = p_.coincidence_window;
+    int64_t newest = snips.front().timestamp;
+    for (const auto& s : snips) newest = std::max(newest, s.timestamp);
+
+    struct Entry { int64_t ts; int32_t ch; int idx; };
+    std::vector<Entry> es;
+    es.reserve(recent_.size() + snips.size());
+    for (const auto& r : recent_) es.push_back({r.first, r.second, -1});
+    for (size_t i = 0; i < snips.size(); ++i)
+        es.push_back({snips[i].timestamp, snips[i].channel_index, static_cast<int>(i)});
+    std::sort(es.begin(), es.end(), [](const Entry& a, const Entry& b) { return a.ts < b.ts; });
+
+    std::vector<char> rejected(snips.size(), 0);
+    std::unordered_map<int32_t, int> count;
+    int distinct = 0;
+    size_t left = 0, marked = 0;
+    for (size_t right = 0; right < es.size(); ++right) {
+        if (count[es[right].ch]++ == 0) ++distinct;
+        while (es[right].ts - es[left].ts > win) {
+            if (--count[es[left].ch] == 0) --distinct;
+            ++left;
+        }
+        if (distinct >= min_hits)
+            for (size_t k = std::max(left, marked); k <= right; ++k) {
+                if (es[k].idx >= 0) rejected[es[k].idx] = 1;
+                marked = k + 1;
+            }
+    }
+    recent_.clear();
+    for (const auto& e : es)
+        if (newest - e.ts <= win) recent_.emplace_back(e.ts, e.ch);
+    size_t w = 0;
+    for (size_t i = 0; i < snips.size(); ++i) {
+        if (rejected[i]) { artifacts_suppressed_++; continue; }
+        if (w != i) snips[w] = std::move(snips[i]);
+        ++w;
+    }
+    snips.resize(w);
+}
+
 StreamingDetector::StreamingDetector(const DetectorParams& params) : p_(params) {
     search_window_ = std::max(1, std::min(p_.peak_search_window, p_.post_samples));
     tail_len_ = p_.pre_samples + p_.post_samples + search_window_ + 1;
@@ -19,6 +90,8 @@ void StreamingDetector::reset() {
     next_cross_ts_ = 0;
     channel_indices_.clear();
     next_allowed_ts_.clear();
+    recent_.clear();
+    artifacts_suppressed_.store(0);
 }
 
 std::vector<SpikeSnippet> StreamingDetector::process_block(
@@ -116,6 +189,7 @@ std::vector<SpikeSnippet> StreamingDetector::process_block(
     next_cross_ts_ = combined_ts_start + safe_cross_end;
     channel_indices_ = block.channel_indices;
 
+    filter_coincident(snippets, C);
     return snippets;
 }
 

@@ -2,9 +2,9 @@
 #include "theme.h"
 
 #include <QComboBox>
-#include <QStyleFactory>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPolygonF>
 #include <QScrollArea>
@@ -103,7 +103,7 @@ void OverlayPlot::paintEvent(QPaintEvent*) {
     p.restore();
     int W = static_cast<int>(waves_.front().waveform.size());
     // X 时间刻度（ms）：0 / 0.5 / 1 / 1.5 / 2
-    auto xof_ms = [&](float ms) { return left + (right - left) * (ms * 30.0f) / float(W - 1); };
+    auto xof_ms = [&](float ms) { return left + (right - left) * (ms * fs_per_ms_) / float(W - 1); };
     for (int t = 0; t <= 4; ++t) {
         float ms = t * 0.5f;
         float xx = xof_ms(ms);
@@ -135,38 +135,91 @@ void OverlayPlot::paintEvent(QPaintEvent*) {
 }
 
 // ---- FeaturePlot ----
-FeaturePlot::FeaturePlot(QWidget* parent) : QWidget(parent) { setMinimumHeight(175); }
+FeaturePlot::FeaturePlot(QWidget* parent) : QWidget(parent) {
+    setMinimumHeight(175);
+    setCursor(Qt::OpenHandCursor);
+    setToolTip(QStringLiteral("按住拖动可旋转，双击回到初始视角"));
+}
 void FeaturePlot::set_waves(std::vector<LabeledWave> waves) { waves_ = std::move(waves); update(); }
+void FeaturePlot::mousePressEvent(QMouseEvent* e) { last_ = e->position(); setCursor(Qt::ClosedHandCursor); }
+void FeaturePlot::mouseReleaseEvent(QMouseEvent*) { setCursor(Qt::OpenHandCursor); }
+void FeaturePlot::mouseMoveEvent(QMouseEvent* e) {
+    const QPointF d = e->position() - last_;
+    last_ = e->position();
+    yaw_ += static_cast<float>(d.x()) * 0.01f;
+    pitch_ = std::clamp(pitch_ + static_cast<float>(d.y()) * 0.01f, -1.5f, 1.5f);
+    update();
+}
+void FeaturePlot::mouseDoubleClickEvent(QMouseEvent*) { yaw_ = kYaw; pitch_ = kPitch; update(); }
 void FeaturePlot::paintEvent(QPaintEvent*) {
     QPainter p(this);
     p.fillRect(rect(), QColor(theme::BG_PLOT));
     p.setPen(QColor(theme::PLOT_MUTED));
     p.setFont(QFont("Microsoft YaHei", 10));
-    p.drawText(QRectF(0, 2, width(), 18), Qt::AlignHCenter | Qt::AlignVCenter, QStringLiteral("3D 特征簇（2 维展示）"));
-    const int left = 10, right = width() - 10, top = 22, bottom = height() - 10;
+    p.drawText(QRectF(0, 2, width(), 18), Qt::AlignHCenter | Qt::AlignVCenter,
+               QStringLiteral("三维特征（PC1 / PC2 / PC3，拖动旋转，双击复位）"));
     p.setPen(QColor(theme::PLOT_BORDER));
-    p.drawRect(left, top, right - left, bottom - top);
-    float mnx = 1e9f, mxx = -1e9f, mny = 1e9f, mxy = -1e9f;
+    p.drawRect(QRectF(10, 22, width() - 20, height() - 32));
+    float mn[3] = {1e9f, 1e9f, 1e9f}, mx[3] = {-1e9f, -1e9f, -1e9f};
     int cnt = 0;
-    for (const auto& w : waves_)
-        if (w.coords.size() >= 2) {
-            mnx = std::min(mnx, w.coords[0]); mxx = std::max(mxx, w.coords[0]);
-            mny = std::min(mny, w.coords[1]); mxy = std::max(mxy, w.coords[1]); cnt++;
+    for (const auto& w : waves_) {
+        if (w.coords.size() < 3) continue;
+        ++cnt;
+        for (int k = 0; k < 3; ++k) {
+            mn[k] = std::min(mn[k], w.coords[k]);
+            mx[k] = std::max(mx[k], w.coords[k]);
         }
+    }
     if (cnt == 0) {
         p.setPen(QColor(theme::PLOT_MUTED));
-        p.drawText(rect(), Qt::AlignCenter, QStringLiteral("暂无特征点"));
+        p.drawText(rect(), Qt::AlignCenter, QStringLiteral("攒够约 64 个峰后出现"));
         return;
     }
-    float rx = std::max(1e-6f, mxx - mnx), ry = std::max(1e-6f, mxy - mny);
-    for (const auto& w : waves_)
-        if (w.coords.size() >= 2) {
-            float x = left + (right - left) * (w.coords[0] - mnx) / rx;
-            float y = bottom - (bottom - top) * (w.coords[1] - mny) / ry;
-            QColor c = theme::unit_color(w.unit_id); c.setAlpha(180);
-            p.setPen(c); p.setBrush(c);
-            p.drawEllipse(QPointF(x, y), 2.0, 2.0);
-        }
+    // 三轴用同一比例（单位都是 µV），不把小的一轴拉大造成「分得很开」的错觉。
+    const float span = std::max({1e-3f, mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]});
+    const float cy = std::cos(yaw_), sy = std::sin(yaw_), cp = std::cos(pitch_), sp = std::sin(pitch_);
+    const QPointF mid(width() / 2.0, 22 + (height() - 32) / 2.0);
+    const float half = 0.56f * std::min(width() - 20, height() - 32);
+    auto project = [&](float x, float y, float z, float& depth) {
+        const float x1 = cy * x + sy * z, z1 = -sy * x + cy * z;
+        const float y1 = cp * y - sp * z1;
+        depth = sp * y + cp * z1;
+        return mid + QPointF(x1 * half, -y1 * half);
+    };
+    float dz;
+    const QPointF o = project(-0.5f, -0.5f, -0.5f, dz);
+    const char* names[3] = {"PC1", "PC2", "PC3"};
+    p.setFont(QFont("Microsoft YaHei", 8));
+    for (int k = 0; k < 3; ++k) {
+        float v[3] = {-0.5f, -0.5f, -0.5f};
+        v[k] = 0.5f;
+        const QPointF e = project(v[0], v[1], v[2], dz);
+        p.setPen(QColor(theme::PLOT_MUTED));
+        p.drawLine(o, e);
+        p.drawText(e + QPointF(3, -3), names[k]);
+    }
+    struct Dot { float depth; QPointF at; int uid; };
+    std::vector<Dot> dots;
+    dots.reserve(cnt);
+    for (const auto& w : waves_) {
+        if (w.coords.size() < 3) continue;
+        float v[3];
+        for (int k = 0; k < 3; ++k) v[k] = (w.coords[k] - 0.5f * (mn[k] + mx[k])) / span;
+        Dot d;
+        d.at = project(v[0], v[1], v[2], d.depth);
+        d.uid = w.unit_id;
+        dots.push_back(d);
+    }
+    std::sort(dots.begin(), dots.end(), [](const Dot& a, const Dot& b) { return a.depth > b.depth; });
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setPen(Qt::NoPen);
+    for (const auto& d : dots) {
+        QColor c = theme::unit_color(d.uid);
+        c.setAlpha(210);
+        p.setBrush(c);
+        const float r = 2.4f - 0.9f * d.depth;  // 近大远小
+        p.drawEllipse(d.at, r, r);
+    }
 }
 
 // ---- SingleChannelPanel ----
@@ -227,9 +280,9 @@ SingleChannelPanel::SingleChannelPanel(std::shared_ptr<StateStore> state, QWidge
     channel_combo_ = new QComboBox(right);
     channel_combo_->setMinimumWidth(200); channel_combo_->setMaximumWidth(280);
     channel_combo_->setMaxVisibleItems(20);
-    channel_combo_->setStyle(QStyleFactory::create("windowsvista"));  // Fusion 会忽略 maxVisibleItems
-    for (int i = 0; i < state_->num_channels(); ++i)
-        channel_combo_->addItem(QString("Ch-%1").arg(i, 3, 10, QChar('0')));
+    theme::apply_native_combo_style(channel_combo_);  // Fusion 会忽略 maxVisibleItems
+    names_ = state_->channel_names();
+    for (const auto& n : names_) channel_combo_->addItem(QString::fromStdString(n));
     connect(channel_combo_, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, &SingleChannelPanel::on_channel_changed);
     header->addWidget(ch_label); header->addWidget(channel_combo_); header->addStretch(1);
@@ -283,6 +336,8 @@ void SingleChannelPanel::set_channel(int ch) {
 void SingleChannelPanel::rebuild_unit_row() {
     // unit 集合与「数量」用累计计数；波形缩略用每 unit 独立最近 30 条。
     auto counts = state_->channel_unit_counts(channel_);
+    quality_.clear();
+    for (const auto& q : state_->unit_summaries(channel_)) quality_[q.uid] = q;
     int64_t total = state_->channel_spike_count(channel_);
     // 移除累计计数中已不存在的 unit 盒子。
     for (auto it = unit_boxes_.begin(); it != unit_boxes_.end();) {
@@ -303,7 +358,7 @@ void SingleChannelPanel::rebuild_unit_row() {
             ub.box->setStyleSheet(QString("background:%1; border:1px solid #444;").arg(theme::BG_PLOT));
             auto* bl = new QVBoxLayout(ub.box);
             bl->setContentsMargins(4, 4, 4, 4); bl->setSpacing(2);
-            auto* hdr = new QLabel(QString("Unit %1").arg(uid), ub.box);
+            auto* hdr = new QLabel(uid == 0 ? QStringLiteral("U0 未归类") : QStringLiteral("U%1").arg(uid), ub.box);
             hdr->setStyleSheet(QString("color:%1; font-size:12px; font-weight:600;")
                                    .arg(theme::unit_color(uid).name()));
             bl->addWidget(hdr);
@@ -338,7 +393,7 @@ void SingleChannelPanel::update_unit_box(int uid, const std::vector<LabeledWave>
         float scale = 1.0f;
         for (const auto& w : ws) for (float v : w.waveform) scale = std::max(scale, std::fabs(v));
         float mid = img_h / 2.0f, amp = img_h / 2.0f - 4;
-        int W = ws.front().waveform.size();
+        const int W = static_cast<int>(ws.front().waveform.size());
         for (const auto& w : ws) {
             QColor c = theme::unit_color(uid); c.setAlpha(120); pp.setPen(c);
             int n = static_cast<int>(w.waveform.size());
@@ -349,31 +404,27 @@ void SingleChannelPanel::update_unit_box(int uid, const std::vector<LabeledWave>
         pp.end();
     }
     ub.wave->setPixmap(QPixmap::fromImage(img));
-    // 统计（右侧竖排）：数量/占比用累计计数；标准差用近期波形；放电率近期估计。
-    double sum = 0.0, sq = 0.0; int cnt = 0;
-    int64_t tmin = INT64_MAX, tmax = INT64_MIN;
-    for (const auto& w : ws) {
-        tmin = std::min(tmin, w.timestamp); tmax = std::max(tmax, w.timestamp);
-        for (float v : w.waveform) { sum += v; sq += v * v; cnt++; }
-    }
-    float mean = cnt > 0 ? static_cast<float>(sum / cnt) : 0.0f;
-    float stdv = cnt > 0 ? static_cast<float>(std::sqrt(std::max(0.0, sq / cnt - mean * mean))) : 0.0f;
-    float rate = (tmax > tmin) ? ws.size() * 30000.0f / float(tmax - tmin) : 0.0f;
-    ub.stats->setText(QString("数量 %1\n占比 %2%\n放电率 %3 Hz\n标准差 %4 µV")
-                          .arg(count)
-                          .arg(total > 0 ? 100.0 * count / total : 0.0, 0, 'f', 1)
-                          .arg(rate, 0, 'f', 1)
-                          .arg(stdv, 0, 'f', 1));
+    // 统计（右侧竖排）：全部按本段累计，发放率分母是本段已分选时长。
+    const UnitSummary q = quality_[uid];
+    QString text = QStringLiteral("数量 %1（%2%）\n平均 %3 Hz\n波谷 %4 µV\n信噪比 %5")
+                       .arg(count)
+                       .arg(total > 0 ? 100.0 * count / total : 0.0, 0, 'f', 1)
+                       .arg(q.rate_hz, 0, 'f', 1).arg(q.peak_uv, 0, 'f', 0).arg(q.snr, 0, 'f', 1);
+    if (uid > 0) text += QStringLiteral("\n<2ms 间隔 %1/%2\n%3")
+                             .arg(q.isi_short).arg(q.isi_pairs).arg(QString::fromUtf8(grade_text(q.grade)));
+    ub.stats->setText(text);
 }
 
 void SingleChannelPanel::refresh() {
-    if (channel_combo_->count() != state_->num_channels()) {
+    if (auto names = state_->channel_names(); names != names_) {
+        names_ = std::move(names);
         channel_combo_->blockSignals(true);
         channel_combo_->clear();
-        for (int i = 0; i < state_->num_channels(); ++i)
-            channel_combo_->addItem(QString("Ch-%1").arg(i, 3, 10, QChar('0')));
+        for (const auto& n : names_) channel_combo_->addItem(QString::fromStdString(n));
+        channel_ = 0;
         channel_combo_->blockSignals(false);
     }
+    overlay_->set_samples_per_ms(static_cast<float>(state_->sample_rate() / 1000.0));
     auto waves = state_->channel_all_unit_waveforms(channel_);  // 叠加=各 unit 波形汇总
     auto trace = state_->channel_trace(channel_, 2000);     // 原版 trace max_points=2000
     float eff_thr = state_->channel_threshold(channel_, threshold_);  // 实际检波阈值（MAD 模式逐通道）
@@ -383,38 +434,10 @@ void SingleChannelPanel::refresh() {
     feature_->set_waves(state_->channel_detail(channel_, 600));  // 特征散点 detail 600
     rebuild_unit_row();  // unit 缩略用每 unit 独立最近 30 条
 
-    // 噪声/标准差/幅值来自连续 trace（与原版一致：末尾 12000 点隔 8 抽样）。
-    auto ts = state_->channel_trace(channel_, 12000);
-    std::vector<float> sub;
-    for (size_t i = 0; i < ts.size(); i += 1) sub.push_back(ts[i]);  // 去掉抽稀，全量
-    float noise = 0.0f, stdv = 0.0f, amp = 0.0f, mad = 0.0f, rms = 0.0f;
-    bool has = !sub.empty();
-    if (has) {
-        auto med_of = [](std::vector<float>& v) {
-            std::sort(v.begin(), v.end());
-            size_t n = v.size();
-            return n % 2 ? v[n / 2] : 0.5f * (v[n / 2 - 1] + v[n / 2]);  // 对齐 np.median
-        };
-        std::vector<float> s = sub;
-        float med = med_of(s);
-        std::vector<float> dev(s.size());
-        for (size_t i = 0; i < s.size(); ++i) dev[i] = std::fabs(s[i] - med);
-        mad = med_of(dev);
-        noise = 1.4826f * mad;
-        double mean = 0; for (float v : sub) mean += v; mean /= sub.size();
-        double sq = 0; for (float v : sub) sq += (v - mean) * (v - mean);
-        stdv = static_cast<float>(std::sqrt(sq / sub.size()));
-        double sq0 = 0; for (float v : sub) sq0 += static_cast<double>(v) * v;
-        rms = static_cast<float>(std::sqrt(sq0 / sub.size()));  // RMS=sqrt(mean(x²))
-        std::vector<float> ax(sub.size());
-        for (size_t i = 0; i < sub.size(); ++i) ax[i] = std::fabs(sub[i]);
-        std::sort(ax.begin(), ax.end());
-        double rank = 0.99 * (ax.size() - 1);  // 对齐 np.percentile 线性插值
-        size_t lo = static_cast<size_t>(rank);
-        double frac = rank - lo;
-        amp = lo + 1 < ax.size() ? static_cast<float>(ax[lo] + frac * (ax[lo + 1] - ax[lo]))
-                                 : ax[lo];
-    }
+    // 噪声/标准差/幅值与检波阈值、全通道页共用同一份统计（工作线程约 1 秒更新一次）。
+    const ChannelNoise ns = state_->channel_noise(channel_);
+    const bool has = ns.valid;
+    const float noise = ns.sigma, stdv = ns.stdev, amp = ns.amp99, mad = ns.mad, rms = ns.rms;
     stat_values_["spikes"]->setText(QString::number(state_->channel_spike_count(channel_)));
     {
         auto uc = state_->channel_unit_counts(channel_);

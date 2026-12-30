@@ -14,6 +14,10 @@ SOURCES += \
     $$PWD/core/src/model_fit.cpp \
     $$PWD/core/src/online_sorter.cpp \
     $$PWD/app/state_store.cpp \
+    $$PWD/app/spike_log.cpp \
+    $$PWD/app/channel_map.cpp \
+    $$PWD/app/raster_panel.cpp \
+    $$PWD/app/map_panel.cpp \
     $$PWD/app/worker.cpp \
     $$PWD/app/multi_channel_panel.cpp \
     $$PWD/app/single_channel_panel.cpp \
@@ -31,6 +35,12 @@ HEADERS += \
     $$PWD/core/include/sorter/thread_pool.h \
     $$PWD/app/block_source.h \
     $$PWD/app/state_store.h \
+    $$PWD/app/spike_log.h \
+    $$PWD/app/burst_trigger.h \
+    $$PWD/app/clock_unwrap.h \
+    $$PWD/app/channel_map.h \
+    $$PWD/app/raster_panel.h \
+    $$PWD/app/map_panel.h \
     $$PWD/app/worker.h \
     $$PWD/app/theme.h \
     $$PWD/app/multi_channel_panel.h \

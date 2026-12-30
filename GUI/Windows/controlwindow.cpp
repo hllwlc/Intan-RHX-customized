@@ -814,7 +814,7 @@ void ControlWindow::createStatusBar()
     statusBarLabel = new QLabel(tr(""));
     statusBar()->addWidget(statusBarLabel, 1);
     statusBar()->setSizeGripEnabled(false); // Fixed window size
-    QLabel* versionLabel = new QLabel(QStringLiteral("v0.1.1"));
+    QLabel* versionLabel = new QLabel(QStringLiteral("v0.2.0-beta"));
     versionLabel->setStyleSheet(QStringLiteral("color: #555555; padding-right: 4px;"));
     statusBar()->addPermanentWidget(versionLabel);  // 主窗口右下角版本号
 }
@@ -1461,6 +1461,22 @@ void ControlWindow::triggeredRecordControllerSlot()
         delete triggerRecordDialog;
         triggerRecordDialog = nullptr;
     }
+}
+
+// Triggered recording with the trigger supplied by the SpikeSort module.  The sorter trigger is armed only for the
+// duration of this run: sendSetCommand() returns after the controller has stopped, so it can never leak into a later
+// run that uses a digital or analog trigger.
+void ControlWindow::sorterTriggeredRecordSlot()
+{
+    if (state->running || overwriteWarning())
+        return;
+    emit setDataFileReaderLive(false);
+    SystemState* s = state;    // This window may be closed (and deleted) before the run ends; SystemState is not.
+    s->sorterTriggerActive = false;
+    s->sorterTriggerArmed = true;
+    emit sendSetCommand("RunMode", "Trigger");
+    s->sorterTriggerArmed = false;
+    s->sorterTriggerActive = false;
 }
 
 void ControlWindow::stopControllerSlot()

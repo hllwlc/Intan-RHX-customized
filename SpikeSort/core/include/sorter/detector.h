@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <atomic>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "sorter/types.h"
@@ -18,6 +19,14 @@ struct DetectorParams {
     int refractory_samples = 30;
     int peak_search_window = 12;
     float max_abs_artifact_uv = -1.0f;  // <0 表示不启用伪迹幅值剔除
+    // 同步伪迹：短窗内跨多通道同时过阈（电刺激/共模干扰），规则与 Python 版一致。
+    bool reject_coincident = false;
+    float coincidence_ratio = 0.5f;
+    int coincidence_min_channels = 8;
+    int coincidence_window = 18;
+
+    // 各窗长按 30 kHz 下的时长定义，其他采样率按比例换算。
+    static DetectorParams for_rate(double fs);
 };
 
 class StreamingDetector {
@@ -31,9 +40,15 @@ public:
         const WaveformBlock& block, const std::vector<float>& thresholds_uv);
 
     void set_artifact_threshold(float uv) { p_.max_abs_artifact_uv = uv; }
+    void set_coincident_rejection(bool on) { p_.reject_coincident = on; recent_.clear(); }
+    // 接过另一个检波器的跨块尾部，换算法时不漏掉边界上的峰。
+    void adopt_stream(const StreamingDetector& other);
+    const DetectorParams& params() const { return p_; }
     int64_t artifacts_suppressed() const { return artifacts_suppressed_.load(); }
 
 private:
+    void filter_coincident(std::vector<SpikeSnippet>& snips, int num_channels);
+
     DetectorParams p_;
     std::atomic<int64_t> artifacts_suppressed_{0};
     int search_window_;
@@ -46,6 +61,7 @@ private:
     int64_t next_cross_ts_ = 0;
     std::vector<int32_t> channel_indices_;
     std::unordered_map<int32_t, int64_t> next_allowed_ts_;
+    std::vector<std::pair<int64_t, int32_t>> recent_;  // 最近事件（跨块判同步）
 };
 
 }  // namespace sorter

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <atomic>
 #include <condition_variable>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -35,7 +36,8 @@ class ChannelModel {
 public:
     explicit ChannelModel(const SorterConfig& cfg) : cfg_(cfg) {}
 
-    void add(const float* wf, int W);
+    // 返回 true 表示该通道刚进入「待拟合」，调用方应把它排进拟合队列。
+    bool add(const float* wf, int W);
     bool pending_fit();
     // 取缓冲快照并标记 inflight（调用方持锁）；返回是否应提交拟合。
     bool begin_fit(std::vector<float>& snapshot, int& N, int& W,
@@ -46,10 +48,11 @@ public:
     std::mutex mtx;
 private:
     SorterConfig cfg_;
-    std::vector<std::vector<float>> buffer_;
+    std::deque<std::vector<float>> buffer_;
     int since_fit_ = 0;
     bool pending_ = false;
     bool inflight_ = false;
+    bool queued_ = false;
     ModelParams params_;
     RollingModel classifier_;
     std::unordered_map<int32_t, std::vector<float>> unit_templates_;  // 累积 uid->模板（跨 refit 稳定对齐）
@@ -73,21 +76,26 @@ public:
     void wait_fit();  // 等待异步拟合完成（对拍/测试用）
 
     void set_artifact_threshold(float uv) { detector_.set_artifact_threshold(uv); }
+    void set_coincident_rejection(bool on) { detector_.set_coincident_rejection(on); }
     int64_t artifacts_suppressed() const { return detector_.artifacts_suppressed(); }
+    void adopt_stream(const OnlineSorter& other) { detector_.adopt_stream(other.detector_); }
 
 private:
-    ChannelModel& model_for(int ch);
+    std::shared_ptr<ChannelModel> model_for(int ch);
     void request_one_fit();
     void classify_snippets(std::vector<SpikeSnippet>& snips);
 
     SorterConfig cfg_;
     StreamingDetector detector_;
     std::mutex models_mtx_;
-    std::unordered_map<int, std::unique_ptr<ChannelModel>> models_;
-    ThreadPool fit_pool_;
+    // 拟合任务各自持有 shared_ptr：清除数据后在跑的任务只写自己那份，不碰已释放内存。
+    std::unordered_map<int, std::shared_ptr<ChannelModel>> models_;
+    std::deque<int> fit_queue_;  // 待拟合通道，先到先拟合，避免小号通道总插队
     std::atomic<int> active_fits_{0};
     std::mutex wait_mtx_;
     std::condition_variable wait_cv_;
+    // 必须最后声明：析构最先执行，等在跑的任务结束后其余成员才释放。
+    ThreadPool fit_pool_;
 };
 
 }  // namespace sorter

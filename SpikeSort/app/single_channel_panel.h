@@ -5,6 +5,7 @@
 
 #include <QWidget>
 #include <QPixmap>
+#include <QPointF>
 #include <map>
 #include <memory>
 #include <string>
@@ -38,10 +39,12 @@ public:
     explicit OverlayPlot(QWidget* parent = nullptr);
     void set_waves(std::vector<LabeledWave> waves);
     void set_threshold(float t) { threshold_ = t; }
+    void set_samples_per_ms(float v) { fs_per_ms_ = v; }
 protected:
     void paintEvent(QPaintEvent* event) override;
 private:
     std::vector<LabeledWave> waves_;
+    float fs_per_ms_ = 30.0f;
     float threshold_ = -50.0f;
 };
 
@@ -52,7 +55,14 @@ public:
     void set_waves(std::vector<LabeledWave> waves);
 protected:
     void paintEvent(QPaintEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+    void mouseDoubleClickEvent(QMouseEvent* event) override;
 private:
+    static constexpr float kYaw = 0.6f, kPitch = 0.45f;
+    float yaw_ = kYaw, pitch_ = kPitch;
+    QPointF last_;
     std::vector<LabeledWave> waves_;
 };
 
@@ -81,6 +91,8 @@ private:
     QHBoxLayout* unit_layout_;
     std::map<std::string, QLabel*> stat_values_;
     std::map<int, UnitBox> unit_boxes_;
+    std::map<int, UnitSummary> quality_;
+    std::vector<std::string> names_;
     int channel_ = 0;
     float threshold_ = -50.0f;
 };

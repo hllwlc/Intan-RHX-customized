@@ -118,6 +118,7 @@ public slots:
     void hideControlPanel();
 
 private slots:
+    void sorterTriggeredRecordSlot();
     void showControlPanel();
 
     void probeMap();

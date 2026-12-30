@@ -4,6 +4,9 @@
 
 #include <QColor>
 #include <QString>
+#include <QStyle>
+#include <QStyleFactory>
+#include <QWidget>
 
 namespace app::theme {
 
@@ -18,14 +21,32 @@ inline const QString TEXT_MUTED = "#555555";
 inline const QString ACCENT_PRIMARY = "#0067C0";
 inline const QString ACCENT_DANGER = "#C42B1C";
 
+// 单元配色：红绿色弱也能两两分开（与 Python 版 PR #24 同一套），配合编号使用，不只靠颜色。
 inline QColor unit_color(int uid) {
-    static const char* palette[] = {
-        "#787878",  // 0 灰
-        "#E8B000", "#E53935", "#00ACC1", "#43A047",
-        "#EC407A", "#FB8C00", "#9C27B0", "#26A69A",
+    static const char* palette[] = {"#E8B000", "#30D9FF", "#775CF9", "#D4FC9F",
+                                    "#688000", "#8070A0", "#68A0F8", "#A0D0A0"};
+    if (uid <= 0) return QColor("#787878");  // 0 = 未归入任何单元
+    return QColor(palette[(uid - 1) % 8]);
+}
+
+// 由低到高：白 → 黄 → 橙 → 深红，明度单调下降，灰度下也分得清高低。
+inline QColor heat_color(float t) {
+    static const float stops[][4] = {
+        {0.00f, 255, 255, 255}, {0.20f, 255, 247, 204}, {0.45f, 254, 217, 118},
+        {0.70f, 253, 141, 60}, {0.88f, 227, 26, 28}, {1.00f, 153, 0, 13},
     };
-    if (uid < 0) uid = 0;
-    return QColor(QString(palette[uid % 9]));
+    t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+    int i = 0;
+    while (i < 4 && t > stops[i + 1][0]) ++i;
+    const float f = (t - stops[i][0]) / (stops[i + 1][0] - stops[i][0]);
+    auto mix = [&](int c) { return static_cast<int>(stops[i][c] + f * (stops[i + 1][c] - stops[i][c])); };
+    return QColor(mix(1), mix(2), mix(3));
+}
+
+// 下拉框弹出列表要遵守 maxVisibleItems，Fusion 不支持；仅 Windows 有这个样式，其他系统保持默认。
+inline void apply_native_combo_style(QWidget* w) {
+    static QStyle* style = QStyleFactory::create("windowsvista");
+    if (style) w->setStyle(style);
 }
 
 inline QString light_stylesheet() {

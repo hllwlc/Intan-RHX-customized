@@ -1,4 +1,4 @@
-// Qt 多通道视图：左侧全通道统计 + 右侧 8x8 分页波形网格（每页 64，右下角翻页）。
+// Qt 多通道视图：左侧全通道统计 + 右侧分页波形网格（每页 32–1024 可切换，右下角翻页）。
 #ifndef APP_MULTI_CHANNEL_PANEL_H
 #define APP_MULTI_CHANNEL_PANEL_H
 
@@ -16,6 +16,7 @@
 
 #include "state_store.h"
 
+class QComboBox;
 class QPushButton;
 class QLabel;
 class QSplitter;
@@ -26,12 +27,18 @@ class ChannelGrid : public QWidget {
     Q_OBJECT
 public:
     explicit ChannelGrid(QWidget* parent = nullptr);
-    void set_tiles(std::vector<QPixmap> tiles, std::vector<int> channels);
+    struct Tile { QImage image; int channel = 0; QString name; QString info; bool bad = false; };
+    void set_tiles(std::vector<Tile> tiles, int cols, int rows);
+signals:
+    void channelActivated(int ch);  // 双击某格
 protected:
     void paintEvent(QPaintEvent* event) override;
+    void mouseDoubleClickEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
 private:
-    std::vector<QPixmap> tiles_;
-    std::vector<int> channels_;
+    int tile_at(const QPointF& pos) const;
+    std::vector<Tile> tiles_;
+    int cols_ = 8, rows_ = 8;
 };
 
 class MultiChannelPanel : public QWidget {
@@ -41,14 +48,21 @@ public:
     ~MultiChannelPanel() override;
     void refresh();
 
+signals:
+    void channelActivated(int ch);
+
+protected:
+    void showEvent(QShowEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
+
 private slots:
     void prev_page();
     void next_page();
 
 private:
     struct BgResult {
-        std::vector<QImage> tiles;
-        std::vector<int> channels;
+        std::vector<ChannelGrid::Tile> tiles;
+        int cols = 8, rows = 8;
         GlobalStats stats;
         int page = 0;
         int pages = 1;
@@ -58,25 +72,27 @@ private:
     };
     void bg_loop();
     BgResult compute_frame();
-    void blit_result(const BgResult& r);
+    void blit_result(BgResult& r);
     int total_pages() const;
 
     std::shared_ptr<StateStore> state_;
     ChannelGrid* grid_;
+    QComboBox* size_combo_;
     QPushButton* prev_btn_;
     QPushButton* next_btn_;
     QLabel* page_label_;
     std::map<std::string, QLabel*> stat_values_;
     std::map<std::string, QLabel*> stat_labels_;
     std::atomic<int> page_{0};
+    std::atomic<int> page_size_{64};
+    std::atomic<bool> visible_{false};
+    std::atomic<float> tile_w_{160.0f}, tile_h_{110.0f};  // 界面上每格的实际像素
     std::thread bg_thread_;
     std::mutex bg_mtx_;
     std::atomic<bool> bg_stop_{false};
     BgResult bg_result_;
     bool bg_has_new_ = false;
     QElapsedTimer blit_timer_;
-    static constexpr int kPageSize = 64;
-    static constexpr int kCols = 8;
 };
 
 }  // namespace app

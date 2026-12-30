@@ -4,7 +4,6 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QComboBox>
-#include <QStyleFactory>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMouseEvent>
@@ -24,18 +23,13 @@ namespace app {
 namespace {
 constexpr int kRowHeight = 136;
 
-QColor heat_color(float t) {
-    static const float stops[][4] = {
-        {0.00f, 255, 255, 255}, {0.20f, 255, 247, 204}, {0.45f, 254, 217, 118},
-        {0.70f, 253, 141, 60}, {0.88f, 227, 26, 28}, {1.00f, 153, 0, 13},
-    };
-    t = std::max(0.0f, std::min(1.0f, t));
-    int i = 0;
-    while (i < 5 && t > stops[i + 1][0]) ++i;
-    float span = stops[i + 1][0] - stops[i][0];
-    float f = span > 0 ? (t - stops[i][0]) / span : 0.0f;
-    auto lerp = [&](int c) { return static_cast<int>(stops[i][c] + f * (stops[i + 1][c] - stops[i][c])); };
-    return QColor(lerp(1), lerp(2), lerp(3));
+// 格子里放不下全名：B-031 写成 B31，端口字母不能丢，否则第 32 格看不出是 B-000。
+QString short_label(const std::string& name) {
+    const QString s = QString::fromStdString(name);
+    const int dash = static_cast<int>(s.indexOf('-'));
+    bool ok = false;
+    const int n = s.mid(dash + 1).toInt(&ok);
+    return dash > 0 && ok ? s.left(dash) + QString::number(n) : s;
 }
 
 void grid_dims(int n, int& cols, int& rows) {
@@ -55,17 +49,15 @@ HeatmapCanvas::HeatmapCanvas(std::shared_ptr<StateStore> state, QWidget* parent)
 }
 
 void HeatmapCanvas::refresh() {
-    int n = state_->num_channels();
-    grid_dims(n, cols_, rows_);
-    rates_.assign(n, 0.0f);
-    units_.assign(n, 0);
-    for (int ch = 0; ch < n; ++ch) {
-        rates_[ch] = state_->channel_rate(ch);
-        auto waves = state_->channel_waveforms(ch, 60);
-        std::set<int> us;
-        for (const auto& w : waves) if (w.unit_id > 0) us.insert(w.unit_id);
-        units_[ch] = static_cast<int>(us.size());
+    rates_ = state_->all_rates();
+    units_ = state_->all_unit_counts();
+    bad_ = state_->bad_channels();
+    if (auto names = state_->channel_names(); names != names_) {
+        names_ = std::move(names);
+        labels_.clear();
+        for (const auto& n : names_) labels_.push_back(short_label(n));
     }
+    grid_dims(static_cast<int>(rates_.size()), cols_, rows_);
     update();
 }
 
@@ -85,6 +77,15 @@ int HeatmapCanvas::channel_at(const QPoint& pos) const {
     return (ch >= 0 && ch < state_->num_channels()) ? ch : -1;
 }
 
+void HeatmapCanvas::mouseMoveEvent(QMouseEvent* event) {
+    const int ch = channel_at(event->pos());
+    if (ch < 0 || ch >= static_cast<int>(rates_.size())) { setToolTip(QString()); return; }
+    setToolTip(QStringLiteral("%1 · %2 Hz · %3 个单元%4")
+                   .arg(QString::fromStdString(state_->channel_name(ch)))
+                   .arg(rates_[ch], 0, 'f', 1).arg(units_[ch])
+                   .arg(bad_[ch] ? QStringLiteral(" · 坏道，不参与排名和平均") : QString()));
+}
+
 void HeatmapCanvas::mousePressEvent(QMouseEvent* event) {
     if (event->button() != Qt::LeftButton) return;
     int ch = channel_at(event->pos());
@@ -99,7 +100,8 @@ void HeatmapCanvas::paintEvent(QPaintEvent*) {
     float w = static_cast<float>(width()) / cols_;
     float h = static_cast<float>(height()) / rows_;
     float max_rate = 10.0f;
-    for (float r : rates_) max_rate = std::max(max_rate, r);
+    for (size_t i = 0; i < rates_.size(); ++i)
+        if (!bad_[i]) max_rate = std::max(max_rate, rates_[i]);  // 坏道不抬高色标上限
     bool draw_numbers = cols_ <= 16 && w >= 22 && h >= 18;
     bool draw_badges = cols_ <= 16 && w >= 28 && h >= 22;
     QFont num_font("Consolas", std::max(8, std::min(14, static_cast<int>(std::min(w, h) * 0.34))));
@@ -109,17 +111,19 @@ void HeatmapCanvas::paintEvent(QPaintEvent*) {
         QRectF rect(col * w + 1.5f, row * h + 1.5f, std::max(1.0f, w - 3.0f), std::max(1.0f, h - 3.0f));
         float rate = ch < static_cast<int>(rates_.size()) ? rates_[ch] : 0.0f;
         float ratio = std::min(1.0f, std::max(0.0f, rate / max_rate));
-        QColor fill = heat_color(ratio);
+        const bool bad = ch < static_cast<int>(bad_.size()) && bad_[ch];
+        QColor fill = bad ? QColor("#B8B8B8") : theme::heat_color(ratio);
         float brightness = 0.299f * fill.red() + 0.587f * fill.green() + 0.114f * fill.blue();
         p.fillRect(rect, fill);
         if (active_.count(ch)) p.setPen(QPen(QColor(theme::ACCENT_PRIMARY), 2.0));
         else p.setPen(QPen(QColor(theme::BORDER_COLOR), 1.0));
         p.drawRect(rect);
+        if (bad) p.drawLine(rect.topLeft(), rect.bottomRight());  // 坏道加斜线，不只靠颜色
         QColor text = brightness > 140 ? QColor("#1A1A1A") : QColor("#FFFFFF");
         if (draw_numbers) {
             p.setFont(num_font);
             p.setPen(text);
-            QString num = QString::number(ch);
+            const QString num = ch < static_cast<int>(labels_.size()) ? labels_[ch] : QString::number(ch);
             int tw = p.fontMetrics().horizontalAdvance(num);
             p.drawText(static_cast<int>(rect.center().x() - tw / 2),
                        static_cast<int>(rect.center().y() + p.fontMetrics().ascent() / 2 - 1), num);
@@ -146,6 +150,7 @@ void RowOverlay::paintEvent(QPaintEvent*) {
     QPainter p(this);
     p.fillRect(rect(), QColor(theme::BG_PLOT));
     QRectF ov(0, 0, width(), height());
+    fs_per_ms_ = std::max(1.0f, fs_per_ms_);
     float pl = ov.left() + 38, pr = ov.right() - 6;
     float pt = ov.top() + 4, pb = ov.bottom() - 20;
     // 自动对称量程（与单通道一致）：maxabs 取整到 50，最小 50
@@ -155,7 +160,7 @@ void RowOverlay::paintEvent(QPaintEvent*) {
     float mid = (pt + pb) / 2.0f, amp = (pb - pt) / 2.0f - 1;
     auto yof = [&](float v) { return mid - amp * (v / nice); };
     int W0 = waves_.empty() ? 60 : static_cast<int>(waves_.front().waveform.size());
-    float xmax_ms = (W0 - 1) / 30.0f;
+    float xmax_ms = (W0 - 1) / fs_per_ms_;
     auto xof = [&](float ms) { return pl + (pr - pl) * ms / xmax_ms; };
     p.setFont(QFont("Microsoft YaHei", 7));
     QPen grid(QColor(255, 255, 255, 41));
@@ -290,14 +295,18 @@ ChannelRow::ChannelRow(std::shared_ptr<StateStore> state, QWidget* parent)
 void ChannelRow::refresh(int ch, float threshold) {
     auto agg = state_->channel_all_unit_waveforms(ch);   // 叠加=各 unit 汇总
     auto feat = state_->channel_detail(ch, 600);         // 特征散点 detail 600
+    std::map<int, UnitSummary> quality;
+    for (const auto& q : state_->unit_summaries(ch)) quality[q.uid] = q;
     float rate = state_->channel_rate(ch);
     float eff_thr = state_->channel_threshold(ch, threshold);  // 实际检波阈值
     auto ucount = state_->channel_unit_counts(ch);
     int units = 0;
     for (const auto& kv : ucount) if (kv.first > 0) units++;
-    header_->setText(QString("Ch %1 · F-%2 | %3 Hz | %4 单元")
-                         .arg(ch, 2, 10, QChar('0')).arg(ch, 3, 10, QChar('0'))
-                         .arg(rate, 0, 'f', 1).arg(units));
+    header_->setText(QStringLiteral("%1 | %2 Hz | %3 单元%4")
+                         .arg(QString::fromStdString(state_->channel_name(ch)))
+                         .arg(rate, 0, 'f', 1).arg(units)
+                         .arg(state_->channel_bad(ch) ? QStringLiteral(" | 坏道") : QString()));
+    overlay_->set_samples_per_ms(static_cast<float>(state_->sample_rate() / 1000.0));
     overlay_->set_data(agg, eff_thr);
     feature_->set_data(feat);
     for (auto it = panes_.begin(); it != panes_.end();) {
@@ -315,6 +324,8 @@ void ChannelRow::refresh(int ch, float threshold) {
             panes_[uid] = pane;
         }
         panes_[uid]->set_data(uid, kv.second, state_->channel_unit_waveforms(ch, uid), eff_thr);
+        panes_[uid]->setToolTip(uid == 0 ? QStringLiteral("没归进任何单元的峰")
+                                         : QString::fromUtf8(grade_text(quality[uid].grade)));
     }
 }
 
@@ -386,7 +397,7 @@ RowViewPanel::RowViewPanel(std::shared_ptr<StateStore> state, QWidget* parent)
     quick->addWidget(sorted, 1, 0);
     quick->addWidget(reset, 1, 1);
     ll->addLayout(quick);
-    hint_ = new QLabel(QStringLiteral("当前：默认前 32 通道（0–31）"), left);
+    hint_ = new QLabel(left);
     hint_->setWordWrap(true);
     hint_->setStyleSheet(QString("color:%1; font-size:11px;").arg(theme::TEXT_MUTED));
     ll->addWidget(hint_);
@@ -403,13 +414,13 @@ RowViewPanel::RowViewPanel(std::shared_ptr<StateStore> state, QWidget* parent)
     rl->setSpacing(2);
     auto* header_row = new QHBoxLayout();
     header_row->setSpacing(8);
-    auto* desc = new QLabel(QStringLiteral("逐通道 Spike 视图：叠加波形 | PCA 3D特征空间(2维展示) | 各分类波形"), right);
+    auto* desc = new QLabel(QStringLiteral("逐通道 Spike 视图：叠加波形 | 特征散点（PC1×PC2） | 各单元波形"), right);
     desc->setStyleSheet(QString("color:%1; font-size:13px; font-weight:600;").arg(theme::PLOT_MUTED));
     header_row->addWidget(desc);
     header_row->addStretch(1);
     header_row->addWidget(new QLabel(QStringLiteral("网格通道："), right));
     grid_combo_ = new QComboBox(right);
-    grid_combo_->setStyle(QStyleFactory::create("windowsvista"));
+    theme::apply_native_combo_style(grid_combo_);
     grid_combo_->addItem(QStringLiteral("16 通道"), 16);
     grid_combo_->addItem(QStringLiteral("32 通道"), 32);
     grid_combo_->setCurrentIndex(1);
@@ -474,27 +485,29 @@ void RowViewPanel::apply_filter() {
         chans = clicked_channels_;
         std::sort(chans.begin(), chans.end());
         if (chans.size() == 1)
-            hint_->setText(QStringLiteral("已选通道 %1（Shift+点击可单选其他通道）").arg(chans[0]));
+            hint_->setText(QStringLiteral("当前：只看 %1").arg(QString::fromStdString(state_->channel_name(chans[0]))));
         else
-            hint_->setText(QStringLiteral("已选热图方块：共 %1 通道（点击增减，Shift+点击单选）").arg(chans.size()));
+            hint_->setText(QStringLiteral("当前：点选的 %1 道").arg(chans.size()));
     } else if (top_n_ > 0) {
         std::vector<std::pair<float, int>> act;
-        for (int ch = 0; ch < n; ++ch) act.emplace_back(state_->channel_rate(ch), ch);
+        const auto rates = state_->all_rates();
+        const auto bad = state_->bad_channels();
+        for (int ch = 0; ch < std::min(n, static_cast<int>(rates.size())); ++ch)
+            if (!bad[ch]) act.emplace_back(rates[ch], ch);  // 坏道不占活跃榜
         std::sort(act.begin(), act.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
         for (int i = 0; i < std::min(top_n_, static_cast<int>(act.size())); ++i) chans.push_back(act[i].second);
         std::sort(chans.begin(), chans.end());
-        hint_->setText(QStringLiteral("当前：发放率 Top %1 通道").arg(top_n_));
+        hint_->setText(QStringLiteral("当前：最近 2 秒发放率最高的 %1 道（不含坏道）").arg(chans.size()));
     } else if (sorted_only_) {
-        for (int ch = 0; ch < n; ++ch) {
-            auto waves = state_->channel_waveforms(ch, 60);
-            bool has_unit = false;
-            for (const auto& w : waves) if (w.unit_id > 0) { has_unit = true; break; }
-            if (has_unit) chans.push_back(ch);
-        }
-        hint_->setText(QStringLiteral("当前：已分选通道（%1）").arg(chans.size()));
+        const auto units = state_->all_unit_counts();
+        for (int ch = 0; ch < static_cast<int>(units.size()); ++ch)
+            if (units[ch] > 0) chans.push_back(ch);
+        if (static_cast<int>(chans.size()) > grid_size_) chans.resize(grid_size_);  // 行太多会卡，按网格数截断
+        hint_->setText(QStringLiteral("当前：已分出单元的通道，显示前 %1 道").arg(chans.size()));
     } else {
-        hint_->setText(QStringLiteral("当前：默认前 %1 通道（0–%2）").arg(grid_size_).arg(grid_size_ - 1));
+        hint_->setText(QStringLiteral("当前：默认前 %1 通道").arg(std::min(grid_size_, n)));
     }
+    hint_->setText(hint_->text() + QStringLiteral("\n单击方块增减，Shift+单击只看这一道。A7 即 A-007。"));
     rows_->set_channels(chans);
     // 热图蓝边 = 当前右侧展示的通道集合。
     std::vector<int> shown = chans;
@@ -510,6 +523,12 @@ void RowViewPanel::refresh() {
     if (refresh_timer_.isValid() && refresh_timer_.elapsed() < 200) return;  // 原版 0.2s 节流
     refresh_timer_.restart();
     int n = state_->num_channels();
+    if (n != last_n_) {  // 换了头台/通道数，旧选择作废
+        last_n_ = n;
+        clicked_channels_.clear();
+        click_select_ = false;
+        apply_filter();
+    }
     int cols, rows;
     grid_dims(n, cols, rows);
     title_->setText(QStringLiteral("%1 通道总览（%2×%3）").arg(n).arg(cols).arg(rows));

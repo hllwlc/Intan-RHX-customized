@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "clock_unwrap.h"
 #include "sorter/types.h"
 #include "systemstate.h"
 #include "waveformfifo.h"
@@ -26,16 +27,19 @@ public:
     ~SorterDataThread() override;
 
     void stopThread();
-    void setEnabled(bool on) { enabled_.store(on); }
+    void setEnabled(bool on);
     bool enabled() const { return enabled_.load(); }
 
-    void setActiveChannels(const std::vector<int>& chans);
-    std::vector<int> activeChannels() const;
+    // 重新扫描头台后由界面线程调用：重建通道名与缓冲地址。读线程自己不碰 signalSources。
+    void refreshLayout();
+    int layoutVersion() const { return layoutVersion_.load(); }
+    std::vector<std::string> channelNames() const;
 
     std::vector<sorter::WaveformBlock> poll(int max_blocks);
+    int queued() const;
     int64_t dropped() const { return dropped_.load(); }
     void reset_dropped() { dropped_.store(0); }
-    double sampleRate() const;
+    double sampleRate() const { return sampleRate_.load(); }
     int numChannels() const { return numChannels_.load(); }
 
 protected:
@@ -46,23 +50,21 @@ private:
         int channelIndex;
         GpuWaveformAddress high;
     };
-    void collectAmpChannels();   // 刷新 ampNames_（RHX 放大器通道顺序）
-    void rebuildPlan();          // 仅在 run 线程调用
     void pushBounded(sorter::WaveformBlock&& blk);
 
     WaveformFifo* fifo_;
     SystemState* state_;
     std::atomic<bool> stop_{false};
     std::atomic<bool> enabled_{false};
-    std::atomic<bool> planDirty_{true};
     std::atomic<int> numChannels_{0};
+    std::atomic<int> layoutVersion_{0};
+    std::atomic<double> sampleRate_{30000.0};
 
-    mutable std::mutex selMtx_;
-    std::vector<int> selection_;
+    app::ClockUnwrap clock_;  // 仅读线程访问
 
-    std::vector<std::string> ampNames_;   // 仅 run 线程/构造期访问
+    mutable std::mutex planMtx_;
+    std::vector<std::string> ampNames_;  // RHX 放大器通道原生名，如 A-000
     std::vector<PlanEntry> plan_;
-    int blocksPerRead_ = 1;  // 128 样本/块，与独立程序 RhxClient 一致，保证阈值重估/预热节奏对齐
 
     mutable std::mutex qMtx_;
     std::deque<sorter::WaveformBlock> queue_;

@@ -364,6 +364,31 @@ FitResult fit_model(const std::vector<float>& features, int N, int W,
     p.means = means; p.variances = vars; p.weights = weights; p.centers = centers;
     p.comp_uid = comp_uid;
     p.reject_radius = (method == ClusterMethod::Kmeans) ? 1.0f : confidence;
+    if (method == ClusterMethod::Kmeans) {
+        // 半径按训练样本到簇心的距离定：中位数 + 4×MAD，且不小于 25 µV 与 0.22×模板范数（同 Python 校准版）。
+        p.reject_radii.assign(K, 0.0f);
+        for (int c = 0; c < K; ++c) {
+            std::vector<float> dist;
+            for (int n = 0; n < N; ++n) {
+                if (labels[n] != c) continue;
+                float s = 0.0f;
+                for (int d = 0; d < D; ++d) {
+                    const float diff = proj[static_cast<size_t>(n) * D + d] - centers[static_cast<size_t>(c) * D + d];
+                    s += diff * diff;
+                }
+                dist.push_back(std::sqrt(s));
+            }
+            if (dist.empty()) continue;
+            auto mid = [](std::vector<float>& v) {
+                std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+                return v[v.size() / 2];
+            };
+            const float med = mid(dist);
+            for (float& x : dist) x = std::fabs(x - med);
+            const float mad = std::max(1e-3f, mid(dist));
+            p.reject_radii[c] = std::max(med + 4.0f * mad, std::max(25.0f, 0.22f * ncn[c]));
+        }
+    }
     // 姣忎釜 uid 鍙瓨涓€涓ā鏉匡紙鍚堝苟缁勫彇浠ｈ〃绨囨尝褰級锛屼緵绱Н瀵归綈銆?
     for (int g = 0; g < ng; ++g) {
         int rep = -1;

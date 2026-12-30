@@ -5,6 +5,7 @@
 #define SPIKESORT_SPIKE_SORT_MODULE_H
 
 #include <QObject>
+#include <QPointer>
 
 #include <memory>
 
@@ -24,10 +25,12 @@ class SpikeSortModule : public QObject {
     Q_OBJECT
 public:
     static SpikeSortModule* instance();
+    ~SpikeSortModule() override;  // 定义放 .cpp：头文件里成员类型不完整，否则 Mac/Linux 编不过
     // 由 ControlWindow::createMenus() 调用，返回 “Spike Sort” 菜单项。
     static QAction* menuAction(ControllerInterface* ci, SystemState* state, QWidget* parent);
 
     void showWindow();
+    void stopThreads();  // 程序退出前停掉读线程；必须早于 RHX 释放波形缓冲
 
     std::shared_ptr<app::StateStore> stateStore() const { return state_; }
     SorterDataThread* dataThread() const { return thread_.get(); }
@@ -42,7 +45,7 @@ private:
     QWidget* parentWidget_ = nullptr;
     std::shared_ptr<app::StateStore> state_;
     std::unique_ptr<SorterDataThread> thread_;
-    SorterModuleWindow* window_ = nullptr;  // Qt parent = parentWidget_
+    QPointer<SorterModuleWindow> window_;  // Qt parent = parentWidget_，随主窗口释放后自动置空
 };
 
 }  // namespace spikesort

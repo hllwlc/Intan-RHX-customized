@@ -7,11 +7,7 @@ namespace spikesort {
 
 SorterDataThread::SorterDataThread(WaveformFifo* fifo, SystemState* state, QObject* parent)
     : QThread(parent), fifo_(fifo), state_(state) {
-    collectAmpChannels();
-    int n = numChannels_.load();
-    // 默认全通道，与独立程序 Worker.start 传全通道一致。
-    selection_.resize(n);
-    for (int i = 0; i < n; ++i) selection_[i] = i;
+    refreshLayout();
 }
 
 SorterDataThread::~SorterDataThread() {
@@ -23,50 +19,42 @@ void SorterDataThread::stopThread() {
     stop_.store(true);
 }
 
-void SorterDataThread::setActiveChannels(const std::vector<int>& chans) {
-    std::lock_guard<std::mutex> lk(selMtx_);
-    selection_ = chans;
-    planDirty_.store(true);
+void SorterDataThread::setEnabled(bool on) {
+    if (on) {
+        std::lock_guard<std::mutex> lk(qMtx_);
+        queue_.clear();  // 上次停用时剩下的旧块不混进新会话
+    }
+    enabled_.store(on);
 }
 
-std::vector<int> SorterDataThread::activeChannels() const {
-    std::lock_guard<std::mutex> lk(selMtx_);
-    return selection_;
-}
-
-double SorterDataThread::sampleRate() const {
-    return state_->sampleRate->getNumericValue();
-}
-
-void SorterDataThread::collectAmpChannels() {
-    ampNames_.clear();
+void SorterDataThread::refreshLayout() {
+    std::vector<std::string> names;
+    std::vector<PlanEntry> plan;
     SignalSources* ss = state_->signalSources;
     for (int g = 0; g < ss->numGroups(); ++g) {
         SignalGroup* grp = ss->groupByIndex(g);
         for (int c = 0; c < grp->numChannels(); ++c) {
             Channel* ch = grp->channelByIndex(c);
-            if (ch->getSignalType() == AmplifierSignal)
-                ampNames_.push_back(ch->getNativeNameString());
+            if (ch->getSignalType() != AmplifierSignal) continue;
+            const std::string name = ch->getNativeNameString();
+            const GpuWaveformAddress addr = fifo_->getGpuWaveformAddress(name + "|HIGH");
+            if (addr.waveformIndex >= 0) plan.push_back({static_cast<int>(names.size()), addr});
+            names.push_back(name);
         }
     }
-    numChannels_.store(static_cast<int>(ampNames_.size()));
+    sampleRate_.store(state_->sampleRate->getNumericValue());
+    {
+        std::lock_guard<std::mutex> lk(planMtx_);
+        ampNames_ = std::move(names);
+        plan_ = std::move(plan);
+        numChannels_.store(static_cast<int>(ampNames_.size()));
+    }
+    layoutVersion_.fetch_add(1);
 }
 
-void SorterDataThread::rebuildPlan() {
-    collectAmpChannels();
-    std::vector<int> sel;
-    {
-        std::lock_guard<std::mutex> lk(selMtx_);
-        sel = selection_;
-    }
-    plan_.clear();
-    for (int idx : sel) {
-        if (idx < 0 || idx >= static_cast<int>(ampNames_.size())) continue;
-        GpuWaveformAddress addr = fifo_->getGpuWaveformAddress(ampNames_[idx] + "|HIGH");
-        if (addr.waveformIndex < 0) continue;
-        plan_.push_back({idx, addr});
-    }
-    planDirty_.store(false);
+std::vector<std::string> SorterDataThread::channelNames() const {
+    std::lock_guard<std::mutex> lk(planMtx_);
+    return ampNames_;
 }
 
 void SorterDataThread::pushBounded(sorter::WaveformBlock&& blk) {
@@ -76,6 +64,11 @@ void SorterDataThread::pushBounded(sorter::WaveformBlock&& blk) {
         dropped_.fetch_add(1);
     }
     queue_.push_back(std::move(blk));
+}
+
+int SorterDataThread::queued() const {
+    std::lock_guard<std::mutex> lk(qMtx_);
+    return static_cast<int>(queue_.size());
 }
 
 std::vector<sorter::WaveformBlock> SorterDataThread::poll(int max_blocks) {
@@ -89,42 +82,43 @@ std::vector<sorter::WaveformBlock> SorterDataThread::poll(int max_blocks) {
 }
 
 void SorterDataThread::run() {
+    const int n = FramesPerBlock;  // 128 样本/块，与独立程序 RhxClient 一致
+    std::vector<uint16_t> tmp(n);
     while (!stop_.load()) {
-        if (!enabled_.load()) {
-            // 停用：dummy-drain，保持 ReaderSorter 游标推进，FIFO 不被钉住。
-            if (fifo_->requestReadNewData(WaveformFifo::ReaderSorter, FramesPerBlock))
-                fifo_->freeOldData(WaveformFifo::ReaderSorter);
-            else
-                QThread::msleep(2);
+        if (!fifo_->requestReadNewData(WaveformFifo::ReaderSorter, n)) {
+            QThread::msleep(2);
             continue;
         }
-        int totalAmp = state_->signalSources->numChannels(AmplifierSignal);
-        if (planDirty_.load() || totalAmp != numChannels_.load())
-            rebuildPlan();
-
-        int n = FramesPerBlock * blocksPerRead_;
-        if (fifo_->requestReadNewData(WaveformFifo::ReaderSorter, n)) {
-            sorter::WaveformBlock blk;
+        if (!enabled_.load()) {
+            // 停用：dummy-drain，保持 ReaderSorter 游标推进，FIFO 不被钉住。
+            fifo_->freeOldData(WaveformFifo::ReaderSorter);
+            continue;
+        }
+        sorter::WaveformBlock blk;
+        uint32_t first = 0;
+        {
+            std::lock_guard<std::mutex> lk(planMtx_);
             blk.num_channels = static_cast<int>(plan_.size());
             blk.block_len = n;
             blk.sample_rate_hz = sampleRate();
-            blk.timestamp_start = fifo_->getTimeStamp(WaveformFifo::ReaderSorter, 0);
+            const uint32_t raw = fifo_->getTimeStamp(WaveformFifo::ReaderSorter, 0);
+            first = raw;
+            blk.timestamp_start = clock_.next(raw, n);
             blk.channel_indices.resize(plan_.size());
-            blk.samples_uv.assign(plan_.size() * static_cast<size_t>(n), 0.0f);
-            std::vector<uint16_t> tmp(n);
+            blk.samples_uv.resize(plan_.size() * static_cast<size_t>(n));
             for (size_t c = 0; c < plan_.size(); ++c) {
                 blk.channel_indices[c] = plan_[c].channelIndex;
-                fifo_->copyGpuAmplifierDataRaw(WaveformFifo::ReaderSorter, tmp.data(),
-                                               plan_[c].high, 0, n);
+                fifo_->copyGpuAmplifierDataRaw(WaveformFifo::ReaderSorter, tmp.data(), plan_[c].high, 0, n);
                 float* row = blk.row(static_cast<int>(c));
                 for (int i = 0; i < n; ++i)
                     row[i] = (static_cast<float>(tmp[i]) - 32768.0f) * 0.195f;
             }
-            fifo_->freeOldData(WaveformFifo::ReaderSorter);  // 先释放，再入队
-            pushBounded(std::move(blk));
-        } else {
-            QThread::msleep(2);
         }
+        // 停采时 RHX 主线程会同时推进各读者游标；首尾时间戳对不上说明这一块不完整，丢掉。
+        const uint32_t last = fifo_->getTimeStamp(WaveformFifo::ReaderSorter, n - 1);
+        fifo_->freeOldData(WaveformFifo::ReaderSorter);  // 先释放，再入队
+        if (last - first == static_cast<uint32_t>(n - 1)) pushBounded(std::move(blk));
+        else clock_.reset();
     }
 }
 

@@ -4,6 +4,7 @@
 #define APP_WORKER_H
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -11,6 +12,8 @@
 #include <vector>
 
 #include "block_source.h"
+#include "burst_trigger.h"
+#include "spike_log.h"
 #include "state_store.h"
 #include "sorter/online_sorter.h"
 
@@ -19,6 +22,9 @@ namespace app {
 // 保留供界面数据源下拉使用（Worker 本身不再依赖具体来源）。
 enum class SourceMode { Mock, Rhx };
 
+// 由连续波形算噪声与幅值统计；会改写 x 的顺序。
+ChannelNoise measure_noise(std::vector<float>& x);
+
 class Worker {
 public:
     Worker(std::shared_ptr<StateStore> state, std::unique_ptr<BlockSource> source);
@@ -26,24 +32,32 @@ public:
 
     bool start();
     void stop();
-    // 清除数据：重置分选器内部状态 + 重启预热 + 清零丢帧（状态仓由调用方 clear）。
+    // 清除数据：重置分选器内部状态 + 状态仓 + 重启预热 + 清零丢块计数。
     void reset_data();
     bool running() const { return running_; }
     std::string status() const { return status_; }
     void set_threshold(float uv) { threshold_ = uv; }
     float threshold() const { return threshold_; }
+    // 换算法不断开输入：检波尾部交接给新分选器，状态仓开新段，新旧单元不混计。
     void set_sorter(sorter::ClusterMethod method, int max_units);
     void set_auto_threshold(bool on) { auto_threshold_ = on; }
     void set_threshold_multiplier(float m) { threshold_multiplier_ = m; }
     void set_artifact_rejection(bool on);
     void set_recv_buffer_mb(float mb) { source_->set_recv_buffer_bytes(static_cast<int>(mb * 1024 * 1024)); }
     int64_t dropped() const { return source_->dropped(); }
+    int queued() const { return source_->queued(); }
     float latency_ms() const { return latency_ms_.load(); }
     int64_t artifacts_suppressed() const;
 
+    // 放电触发：满足条件时回调 true，条件消失且保持时间过后回调 false（在工作线程调用）。
+    void set_burst_trigger(bool on, const BurstConfig& cfg, std::function<void(bool)> cb);
+    SpikeLog& log() { return log_; }
+
 private:
     void loop();
-    std::vector<float> build_thresholds(int num_channels);
+    std::unique_ptr<sorter::OnlineSorter> make_sorter() const;
+    std::string method_text() const;
+    void refresh_noise(const sorter::WaveformBlock& blk, size_t rows);
 
     std::shared_ptr<StateStore> state_;
     std::unique_ptr<BlockSource> source_;
@@ -51,6 +65,7 @@ private:
     mutable std::mutex sorter_mtx_;
     sorter::ClusterMethod method_ = sorter::ClusterMethod::Gmm;
     int max_units_ = 4;
+    double sample_rate_ = 30000.0;
     std::thread thread_;
     std::atomic<bool> running_{false};
     std::atomic<bool> stop_{false};
@@ -58,9 +73,21 @@ private:
     std::string status_;
     std::atomic<float> threshold_{-50.0f};
     std::atomic<bool> auto_threshold_{false};
-    std::atomic<float> threshold_multiplier_{3.5f};
+    std::atomic<float> threshold_multiplier_{4.5f};
     std::atomic<bool> artifact_reject_{false};
     std::atomic<float> latency_ms_{0.0f};
+
+    // 仅工作线程访问
+    std::vector<float> sigma_;      // 按块内行号
+    size_t noise_cursor_ = 0;
+    std::vector<float> scratch_;
+
+    std::mutex trig_mtx_;
+    bool trig_on_ = false;
+    bool trig_active_ = false;
+    BurstTrigger trig_;
+    std::function<void(bool)> trig_cb_;
+    SpikeLog log_;
 };
 
 }  // namespace app

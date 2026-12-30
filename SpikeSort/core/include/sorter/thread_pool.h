@@ -32,6 +32,13 @@ public:
         }
         cv_.notify_one();
     }
+    // 丢弃还没开跑的任务，返回丢弃数（切换算法/清除数据时旧拟合已无意义）。
+    int clear_pending() {
+        std::lock_guard<std::mutex> lk(mtx_);
+        const int n = static_cast<int>(tasks_.size());
+        std::queue<std::function<void()>>().swap(tasks_);
+        return n;
+    }
     int pending() {
         std::lock_guard<std::mutex> lk(mtx_);
         return static_cast<int>(tasks_.size());
@@ -44,7 +51,7 @@ private:
             {
                 std::unique_lock<std::mutex> lk(mtx_);
                 cv_.wait(lk, [this] { return stop_ || !tasks_.empty(); });
-                if (stop_ && tasks_.empty()) return;
+                if (stop_) return;  // 退出时不再跑排队任务，只等正在跑的
                 task = std::move(tasks_.front());
                 tasks_.pop();
             }

@@ -1,0 +1,377 @@
+// SpikeSort 回归测试（无 Qt 依赖，全部用合成数据）。每一项都对应一个原来会错的场景。
+// 运行：tests/run_tests.sh（Mac/Linux）或 qmake tests/core_tests.pro（Windows）。
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <random>
+#include <set>
+#include <sstream>
+
+#include "channel_map.h"
+#include "clock_unwrap.h"
+#include "worker.h"
+
+using namespace sorter;
+
+static int failures = 0;
+#define CHECK(cond, ...) do { const bool ok_ = (cond); if (!ok_) ++failures; \
+    std::printf("  [%s] ", ok_ ? "通过" : "失败"); std::printf(__VA_ARGS__); std::printf("\n"); } while (0)
+
+static float shape(int k, int w) {
+    const float t = (w - 20) / 30.0f;
+    if (k == 0) return -120 * std::exp(-t * t / 0.0072f) + 40 * std::exp(-(t - 0.35f) * (t - 0.35f) / 0.045f);
+    return -70 * std::exp(-t * t / 0.0512f) + 10 * std::exp(-(t - 0.7f) * (t - 0.7f) / 0.125f);
+}
+
+struct Truth { int64_t ts; int ch; int k; };
+
+// 连续合成：高斯噪声 + 每道两类形状不同的放电（至少间隔 3 ms）
+struct Synth {
+    int C; float noise; double rate; std::mt19937 rng; int64_t t = 0;
+    std::vector<Truth> truth; std::vector<std::vector<float>> carry; std::vector<int64_t> next;
+    std::vector<float> gain;
+    Synth(int c, float n, double r, int seed = 1)
+        : C(c), noise(n), rate(r), rng(seed), carry(c, std::vector<float>(256, 0.f)), next(c), gain(c, 1.f) {
+        for (auto& x : next) x = gap() + 400;
+    }
+    int64_t gap() {
+        if (rate <= 0) return int64_t(1) << 60;
+        std::exponential_distribution<double> e(rate);
+        return 90 + static_cast<int64_t>(e(rng) * 30000);
+    }
+    WaveformBlock block(int T = 128) {
+        WaveformBlock b;
+        b.num_channels = C; b.block_len = T; b.timestamp_start = t;
+        b.channel_indices.resize(C); b.samples_uv.resize(size_t(C) * T);
+        std::normal_distribution<float> g(0, noise);
+        std::uniform_int_distribution<int> kind(0, 1);
+        for (int c = 0; c < C; ++c) {
+            b.channel_indices[c] = c;
+            auto& cy = carry[c];
+            while (next[c] < t + T) {
+                const int k = kind(rng), off = static_cast<int>(next[c] - t);
+                for (int w = 0; w < 60; ++w) if (off + w < 256) cy[off + w] += shape(k, w);
+                truth.push_back({next[c] + 20, c, k});
+                next[c] += gap();
+            }
+            float* r = b.row(c);
+            for (int i = 0; i < T; ++i) r[i] = (cy[i] + g(rng)) * gain[c];
+            std::copy(cy.begin() + T, cy.end(), cy.begin());
+            std::fill(cy.end() - T, cy.end(), 0.f);
+        }
+        t += T;
+        return b;
+    }
+};
+
+struct QueueSource : app::BlockSource {
+    std::mutex m; std::vector<WaveformBlock> q; int C; std::atomic<int> left{0};
+    explicit QueueSource(int c) : C(c) {}
+    bool start(std::string&) override { return true; }
+    void stop() override {}
+    void push(WaveformBlock b) { std::lock_guard<std::mutex> l(m); q.push_back(std::move(b)); ++left; }
+    std::vector<WaveformBlock> poll_waveform_blocks(int n) override {
+        std::lock_guard<std::mutex> l(m);
+        std::vector<WaveformBlock> o;
+        while (!q.empty() && n-- > 0) { o.push_back(std::move(q.front())); q.erase(q.begin()); --left; }
+        return o;
+    }
+    double sample_rate() const override { return 30000; }
+    int num_channels() const override { return C; }
+    int64_t dropped() const override { return 0; }
+};
+
+static void settle(QueueSource* s) {
+    for (int i = 0; i < 4000 && s->left > 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+}
+
+static void t_lifetime() {
+    std::printf("拟合进行中清除数据、切换算法不崩溃\n");
+    for (int rep = 0; rep < 10; ++rep) {
+        auto s = std::make_unique<OnlineSorter>();
+        Synth y(64, 5, 60, rep);
+        std::vector<float> thr(64, -25);
+        for (int i = 0; i < 330; ++i) s->process_block(y.block(), thr);
+        if (rep % 2) s->reset();
+        else { auto n = std::make_unique<OnlineSorter>(); n->adopt_stream(*s); s = std::move(n); }
+        for (int i = 0; i < 40; ++i) s->process_block(y.block(), thr);
+    }
+    CHECK(true, "清除 5 次、切换 5 次，进程仍在");
+}
+
+static void t_accuracy() {
+    const char* name[] = {"GMM", "K-means", "Bayes"};
+    for (int m = 0; m < 3; ++m) {
+        std::printf("%s：两类已知放电分得开\n", name[m]);
+        SorterConfig cfg; cfg.method = static_cast<ClusterMethod>(m);
+        OnlineSorter s(cfg);
+        const int C = 4;
+        Synth y(C, 5, 20, 7);
+        std::vector<float> thr(C, -22.5f);
+        std::vector<SpikeSnippet> all;
+        for (int i = 0; i < 234 * 40; ++i) {
+            auto r = s.process_block(y.block(), thr);
+            if (i % 16 == 0) s.wait_fit();
+            for (auto& x : r) if (x.timestamp > 15 * 30000) all.push_back(std::move(x));
+        }
+        std::map<std::pair<int, int>, std::array<int, 2>> vote;
+        size_t zero = 0, hit = 0, late = 0;
+        for (auto& t : y.truth) late += t.ts > 15 * 30000 && t.ts < y.t - 200;
+        std::vector<std::vector<Truth>> by(C);
+        for (auto& t : y.truth) by[t.ch].push_back(t);
+        for (auto& x : all) {
+            zero += x.unit_id == 0;
+            for (auto& t : by[x.channel_index])
+                if (std::llabs(t.ts - x.timestamp) <= 8) { ++hit; if (x.unit_id) vote[{x.channel_index, x.unit_id}][t.k]++; break; }
+        }
+        size_t agree = 0;
+        for (auto& v : vote) agree += std::max(v.second[0], v.second[1]);
+        CHECK(hit > 0.97 * late, "检出 %zu / %zu", hit, late);
+        CHECK(zero < 0.10 * all.size(), "未归类 %.1f%%", 100.0 * zero / all.size());
+        CHECK(agree > 0.95 * hit, "归类一致 %.1f%%", 100.0 * agree / hit);
+    }
+}
+
+static void t_switch() {
+    std::printf("换算法不丢峰、新旧单元不混计\n");
+    const int C = 8;
+    std::vector<WaveformBlock> data;
+    Synth y(C, 5, 30, 3);
+    for (int i = 0; i < 234 * 8; ++i) data.push_back(y.block());
+    std::vector<float> thr(C, -25);
+    size_t n0 = 0, n1 = 0;
+    { OnlineSorter s; for (auto& b : data) n0 += s.process_block(b, thr).size(); }
+    { auto s = std::make_unique<OnlineSorter>();
+      for (size_t i = 0; i < data.size(); ++i) {
+          if (i % 101 == 100) { auto n = std::make_unique<OnlineSorter>(); n->adopt_stream(*s); s = std::move(n); }
+          n1 += s->process_block(data[i], thr).size(); } }
+    CHECK(n0 == n1 && n0 > 1000, "不切换检出 %zu，中途切换 %zu 次后仍检出 %zu", n0, data.size() / 101, n1);
+
+    auto st = std::make_shared<app::StateStore>(C);
+    auto src = std::make_unique<QueueSource>(C); auto* q = src.get();
+    app::Worker w(st, std::move(src));
+    w.set_auto_threshold(true); w.start();
+    for (auto& b : data) q->push(b);
+    settle(q);
+    const int64_t before = st->total_spikes(); const int seg = st->segment();
+    w.set_sorter(ClusterMethod::Bayes, 4);
+    CHECK(before > 1000 && st->total_spikes() == 0 && st->segment() == seg + 1, "换算法后开新段：旧段 %lld 个峰不带入", (long long)before);
+    int64_t sum = 0, tot = 0;
+    for (auto& b : data) { b.timestamp_start += y.t; q->push(b); }
+    settle(q);
+    for (int c = 0; c < C; ++c) { for (auto& u : st->channel_unit_counts(c)) sum += u.second; tot += st->channel_spike_count(c); }
+    CHECK(sum == tot && tot == st->total_spikes() && tot > 1000, "各单元之和 %lld = 通道峰数 %lld", (long long)sum, (long long)tot);
+}
+
+static SpikeSnippet at(int64_t ts, int ch, int uid = 1) {
+    SpikeSnippet s; s.timestamp = ts; s.channel_index = ch; s.unit_id = uid;
+    s.waveform_uv.assign(60, 0.f); s.waveform_uv[20] = -60; return s;
+}
+static WaveformBlock quiet(int64_t ts, int C, int n = 128) {
+    WaveformBlock b; b.num_channels = C; b.block_len = n; b.timestamp_start = ts;
+    b.samples_uv.assign(size_t(C) * n, 0.f); for (int c = 0; c < C; ++c) b.channel_indices.push_back(c); return b;
+}
+
+static void t_rates() {
+    std::printf("发放率按样本时钟算\n");
+    app::StateStore st(1);
+    // 1 秒数据、10 个峰，一口气灌进去（模拟追赶积压）
+    for (int64_t t = 0; t < 30000; t += 128) {
+        st.record_block(quiet(t, 1));
+        std::vector<SpikeSnippet> s;
+        for (int64_t k = t; k < t + 128; ++k) if (k % 3000 == 100) s.push_back(at(k, 0));
+        st.record_snippets(s, 128);
+    }
+    CHECK(std::fabs(st.channel_rate(0) - 10) < 0.5, "开头 1 秒 10 个峰显示 %.1f Hz（原来固定除以 2 秒，会显示 5）", st.channel_rate(0));
+    // 停止后重新采集，时间戳从 0 开始：不产生负间隔，也不算成同一轮
+    const int run = st.run_index();
+    st.record_block(quiet(0, 1)); st.record_snippets({at(50, 0)}, 128);
+    CHECK(st.run_index() == run + 1, "重新开始采集记为新一轮");
+    const auto u = st.unit_summaries(0);
+    CHECK(u.size() == 1 && u[0].isi_short == 0, "跨轮次不计入短间隔");
+}
+
+static void t_grading() {
+    std::printf("发放率分母与合格评定\n");
+    // 单元 10 秒后才出现（模型刚拟合好），真实 5 Hz
+    app::StateStore st(1);
+    std::mt19937 rng(1); std::exponential_distribution<double> gap(5.0);
+    double next = 10.0;
+    for (int64_t t = 0; t < 30000 * 30; t += 128) {
+        st.record_block(quiet(t, 1)); std::vector<SpikeSnippet> s;
+        while (next * 30000 < t + 128) { s.push_back(at(static_cast<int64_t>(next * 30000), 0)); next += 0.001 + gap(rng); }
+        st.record_snippets(s, 128);
+    }
+    const float hz = st.unit_summaries(0)[0].rate_hz;
+    CHECK(std::fabs(hz - 5) < 1.0, "第 10 秒才出现的 5 Hz 单元，30 秒时显示 %.2f Hz", hz);
+    // 丢掉一半数据块，最近 2 秒发放率仍接近真值
+    app::StateStore lost(1);
+    for (int64_t b = 0; b < 1400; ++b) {
+        if (b % 8 >= 4) continue;
+        std::vector<SpikeSnippet> s;
+        for (int64_t k = b * 128; k < b * 128 + 128; ++k) if (k % 1500 == 7) s.push_back(at(k, 0));
+        lost.record_block(quiet(b * 128, 1)); lost.record_snippets(s, 128);
+    }
+    CHECK(std::fabs(lost.channel_rate(0) - 20) < 4, "真值 20 Hz、丢一半块时显示 %.1f Hz", lost.channel_rate(0));
+    // 低发放率混合：随机放电 1 Hz × 60 秒，证据不足就不能评合格
+    int good = 0, undecided = 0;
+    for (int rep = 0; rep < 200; ++rep) {
+        std::exponential_distribution<double> e(1.0); app::UnitEvidence v; double t = 0, last = -1;
+        while ((t += e(rng)) < 60) { if (last >= 0 && t - last < 0.001) continue; if (last >= 0) { ++v.isi_pairs; v.isi_short += t - last < 0.002; } last = t; ++v.count; }
+        v.snr = 10; v.threshold_sigmas = 4.5f; v.rate_hz = 1; float ratio; const auto g = app::grade_unit(v, ratio);
+        good += g == app::UnitGrade::Good; undecided += g == app::UnitGrade::Provisional || g == app::UnitGrade::Insufficient;
+    }
+    CHECK(good == 0 && undecided > 190, "1 Hz 随机放电 60 秒 × 200 次：评合格 %d 次，暂定或样本不足 %d 次", good, undecided);
+}
+
+static void t_bad() {
+    std::printf("坏道单独列出，不进平均值；纯噪声不评为合格\n");
+    const int C = 16;
+    Synth y(C, 5, 20, 5);
+    y.gain[3] = 8.f; y.gain[7] = 0.01f;
+    auto st = std::make_shared<app::StateStore>(C);
+    auto src = std::make_unique<QueueSource>(C); auto* q = src.get();
+    app::Worker w(st, std::move(src));
+    w.set_auto_threshold(false); w.set_threshold(-22.5f); w.start();
+    for (int i = 0; i < 234 * 12; ++i) q->push(y.block());
+    settle(q);
+    const auto g = st->compute_stats();
+    CHECK(st->channel_bad(3) && st->channel_bad(7) && g.abnormal_channels == 2, "识别出高噪声道和无信号道，共 %d 条", g.abnormal_channels);
+    CHECK(g.good_spikes == g.total_spikes - st->channel_spike_count(3) - st->channel_spike_count(7) && g.total_spikes > g.good_spikes,
+          "好道 %lld 个峰，全部 %lld 个", (long long)g.good_spikes, (long long)g.total_spikes);
+    CHECK(std::fabs(g.global_noise - 5) < 0.4, "噪声中位数 %.2f µV（真值 5）", g.global_noise);
+    CHECK(g.units_good + g.units_provisional >= C, "好道上合格 %d 个、暂定 %d 个", g.units_good, g.units_provisional);
+
+    for (float mult : {3.5f, 4.5f}) {
+        auto s2 = std::make_shared<app::StateStore>(C);
+        auto src2 = std::make_unique<QueueSource>(C); auto* q2 = src2.get();
+        app::Worker w2(s2, std::move(src2));
+        w2.set_auto_threshold(true); w2.set_threshold_multiplier(mult); w2.start();
+        Synth n(C, 5, 0, 9);
+        for (int i = 0; i < 234 * 30; ++i) q2->push(n.block());
+        settle(q2);
+        const auto z = s2->compute_stats();
+        CHECK(z.units_good + z.units_provisional == 0, "%.1f 倍噪声阈值，30 秒纯噪声检出 %lld 个假峰，合格 %d、暂定 %d", mult, (long long)z.total_spikes, z.units_good, z.units_provisional);
+    }
+}
+
+static void t_artifact() {
+    std::printf("同步伪迹：多通道同时过阈才剔除，单道大峰保留\n");
+    const int C = 32;
+    DetectorParams p; p.reject_coincident = true;
+    StreamingDetector d(p);
+    std::vector<float> thr(C, -30);
+    int kept = 0;
+    for (int b = 0; b < 40; ++b) {
+        auto x = quiet(b * 128, C);
+        if (b == 10) for (int c = 0; c < C; ++c) x.row(c)[60 + c % 5] = -400;  // 伪迹
+        if (b == 20) x.row(4)[60] = -800;                                      // 单道大峰
+        kept += static_cast<int>(d.process_block(x, thr).size());
+    }
+    CHECK(kept == 1 && d.artifacts_suppressed() == C, "剔除 %lld 个，保留 %d 个", (long long)d.artifacts_suppressed(), kept);
+}
+
+static void t_trigger() {
+    std::printf("放电触发\n");
+    app::BurstTrigger t; t.configure({3, 3, 0.5, 1.0});
+    bool on = false; int64_t first = -1, last = -1;
+    for (int64_t now = 128; now < 30000 * 6; now += 128) {
+        std::vector<std::pair<int64_t, int>> ev;
+        if (now < 60000 && now % 6400 == 0) ev.emplace_back(now, 0);           // 只有一道在放电
+        if (now >= 60000 && now < 75000 && now % 1280 == 0) for (int c = 0; c < 4; ++c) ev.emplace_back(now, c);
+        on = t.update(ev, now, 30000);
+        if (on && first < 0) first = now;
+        if (on) last = now;
+    }
+    CHECK(first >= 60000 && first < 65000, "一道放电不触发；四道同时放电后 %.0f 毫秒触发", (first - 60000) / 30.0);
+    CHECK(!on && last > 75000 && last < 75000 + 60000, "放电停止后 %.2f 秒结束", (last - 75000) / 30000.0);
+}
+
+static void t_log() {
+    std::printf("事件落盘\n");
+    const std::string path = std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : ".") + "/spikesort_log_test.csv";
+    app::SpikeLog log;
+    CHECK(log.start(std::fopen(path.c_str(), "wb"), {"A-000", "B-031"}, 30000), "能打开文件");
+    std::vector<app::SpikeRow> rows(1000);
+    for (int i = 0; i < 1000; ++i) { rows[i].timestamp = i * 30; rows[i].channel = i % 2; rows[i].unit = 1; rows[i].peak_uv = -50.f; rows[i].sigma_uv = 5.f; rows[i].threshold_uv = -22.5f; }
+    log.label_segment(1, "PCA + GMM"); log.label_segment(2, "PCA + Bayesian EM");
+    for (int k = 0; k < 100; ++k) { if (k == 60) for (auto& x : rows) x.segment = 2; log.push(rows); }
+    log.stop();
+    const std::string table = path + ".sum";
+    CHECK(log.write_summary(std::fopen(table.c_str(), "wb")), "汇总表写成");
+    { std::ifstream t(table); std::string l; std::getline(t, l); long long total = 0; int lines = 0; bool labelled = true;
+      while (std::getline(t, l)) { std::stringstream ss(l); std::string f[5]; for (auto& x : f) std::getline(ss, x, ','); total += std::atoll(f[4].c_str());
+          labelled = labelled && f[1] == (f[0] == "1" ? "PCA + GMM" : "PCA + Bayesian EM"); ++lines; }
+      CHECK(lines == 4 && total == 100000 && labelled, "换算法前后两段都在表里：%d 行，峰数合计 %lld，与 CSV 一致", lines, total); }
+    std::remove(table.c_str());
+    std::ifstream f(path, std::ios::binary); std::string line; int n = 0; std::string second;
+    while (std::getline(f, line)) { if (n == 2) second = line; ++n; }
+    CHECK(n == 100001 && log.written() == 100000 && log.dropped() == 0, "写入 10 万条，文件 %d 行", n);
+    CHECK(second == "1,1,30,0.001000,B-031,1,-50.00", "第二条内容：%s", second.c_str());
+    std::remove(path.c_str());
+}
+
+static void t_clock() {
+    std::printf("RHX 32 位时间戳\n");
+    app::ClockUnwrap c; int64_t t = 0; bool steady = true;
+    for (int k = 0; k < 2400; ++k) { const int64_t x = c.next(static_cast<uint32_t>(-150000 + k * 128), 128); steady = steady && x == -150000 + k * 128; t = x; }
+    CHECK(steady && t > 0, "触发录制的文件从 −5 秒连续走到 +%.1f 秒", t / 30000.0);
+    c.reset(); steady = true; const uint32_t near = 0xFFFFFFFFu - 1000; int64_t first = c.next(near, 128);
+    for (int k = 1; k < 40; ++k) steady = steady && c.next(near + k * 128u, 128) == first + k * 128;
+    CHECK(steady, "回绕处仍连续");
+    CHECK(c.next(0, 128) == 0, "重新开始采集从 0 起算");
+}
+
+static std::vector<std::vector<std::string>> read_csv(const std::string& path) {
+    std::vector<std::vector<std::string>> rows; std::ifstream f(path); std::string l;
+    while (std::getline(f, l)) { rows.emplace_back(); std::stringstream ss(l); std::string x; while (std::getline(ss, x, ',')) rows.back().push_back(x); }
+    return rows;
+}
+
+static void t_summary() {
+    std::printf("汇总表与界面口径一致\n");
+    const std::string dir = std::getenv("TMPDIR") ? std::getenv("TMPDIR") : ".", ev = dir + "/ss_ev.csv", su = dir + "/ss_su.csv";
+    const int C = 2; auto st = std::make_shared<app::StateStore>(C);
+    auto src = std::make_unique<QueueSource>(C); auto* q = src.get(); app::Worker w(st, std::move(src));
+    w.set_auto_threshold(true); w.set_threshold_multiplier(4.5f); w.start();
+    w.log().start(std::fopen(ev.c_str(), "wb"), st->channel_names(), 30000);
+    Synth y(C, 5, 30, 21);
+    for (int i = 0; i < 234 * 40; ++i) { auto b = y.block(); if (i > 3000 && i % 64 >= 32) continue; q->push(std::move(b)); }  // 中途开始丢一半
+    settle(q);
+    std::map<int, float> screen; for (auto& u : st->unit_summaries(0)) if (u.uid) screen[u.uid] = u.rate_hz;
+    w.log().stop(); CHECK(w.log().write_summary(std::fopen(su.c_str(), "wb")), "写成");
+    double worst = 0; int seen = 0;
+    for (auto& r : read_csv(su)) if (r.size() > 7 && r[2] == "CH0" && std::atoi(r[3].c_str()) > 0 && std::atoi(r[4].c_str()) > 100) { ++seen; worst = std::max(worst, std::fabs(std::atof(r[7].c_str()) / screen[std::atoi(r[3].c_str())] - 1)); }
+    CHECK(seen >= 2 && worst < 0.05, "丢一半数据块时，%d 个单元的发放率与界面最多差 %.1f%%", seen, 100 * worst);
+    // 重新扫描头台后，段号重置，算法名仍要对
+    w.set_sorter(ClusterMethod::Kmeans, 4);
+    st->set_channels({"A-000", "A-001"}, 30000); w.reset_data();
+    w.log().start(std::fopen(ev.c_str(), "wb"), st->channel_names(), 30000);
+    for (int i = 0; i < 234 * 5; ++i) q->push(y.block());
+    settle(q); w.log().stop(); w.log().write_summary(std::fopen(su.c_str(), "wb"));
+    const auto rows = read_csv(su); bool named = rows.size() > 1;
+    for (size_t i = 1; i < rows.size(); ++i) named = named && rows[i][1].find("K-means") != std::string::npos;
+    CHECK(named, "重新扫描后汇总表算法列：%s", rows.size() > 1 ? rows[1][1].c_str() : "空");
+    std::remove(ev.c_str()); std::remove(su.c_str());
+}
+
+static void t_map() {
+    std::printf("电极构型表\n");
+    app::ChannelMap m; std::string err;
+    CHECK(m.parse("\xEF\xBB\xBF原生通道名,器件,x,y,来源\r\nA-000,样件,0,0,\"合成,示意\"\r\na-001,样件,100,-20.5,合成\r\n", err), "中文表头、带引号字段能读");
+    CHECK(m.size() == 2 && m.find("A-001") && m.find("A-001")->y == -20.5, "通道名不分大小写");
+    CHECK(!m.parse("原生通道名,x,y\nA-000,0,0\nA-000,1,1\n", err) && m.size() == 2, "重复通道整表拒绝，原表保留：%s", err.c_str());
+    CHECK(!m.parse("原生通道名,x,y\nA-000,,0\n", err), "空坐标拒绝：%s", err.c_str());
+}
+
+int main() {
+    t_lifetime(); t_accuracy(); t_switch(); t_rates(); t_grading(); t_bad(); t_artifact(); t_trigger(); t_log(); t_clock(); t_summary(); t_map();
+    std::printf(failures ? "\n%d 项失败\n" : "\n全部通过\n", failures);
+    return failures ? 1 : 0;
+}

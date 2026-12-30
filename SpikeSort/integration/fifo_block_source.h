@@ -21,6 +21,7 @@ public:
     double sample_rate() const override { return thread_->sampleRate(); }
     int num_channels() const override { return thread_->numChannels(); }
     int64_t dropped() const override { return thread_->dropped(); }
+    int queued() const override { return thread_->queued(); }
     void reset_dropped() override { thread_->reset_dropped(); }
 
 private:
