@@ -29,6 +29,9 @@ public:
     // 由 ControlWindow::createMenus() 调用，返回 “Spike Sort” 菜单项。
     static QAction* menuAction(ControllerInterface* ci, SystemState* state, QWidget* parent);
 
+    // 仅在释放控制器前调用：先停读线程、销毁分选窗口，再让 RHX 释放波形缓冲。
+    static void shutdown(ControllerInterface* ci);
+
     void showWindow();
     void stopThreads();  // 程序退出前停掉读线程；必须早于 RHX 释放波形缓冲
 

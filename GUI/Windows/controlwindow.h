@@ -309,6 +309,7 @@ private:
     QLabel *topStatusLabel;
     QLabel *statusBarLabel;
     QString queuedErrorMessage;
+    bool closeAfterStop = false;    // The user asked to close the window while the controller was running.
 
     StatusBars* statusBars;
 

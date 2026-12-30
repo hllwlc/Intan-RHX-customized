@@ -489,6 +489,12 @@ void SorterModuleWindow::onAutoRecord() {
         return;
     }
     if (!worker_) return;
+    if (trig_channels_->value() > state_->num_channels()) {
+        notify(QStringLiteral("条件永远满足不了"),
+               QStringLiteral("设的是至少 %1 道同时放电，但现在只有 %2 道。请把道数改小，再点这里。")
+                   .arg(trig_channels_->value()).arg(state_->num_channels()));
+        return;
+    }
     saveSettings();
     rhx_->preTriggerBuffer->setValue(pre_spin_->value());
     rhx_->postTriggerBuffer->setValue(post_spin_->value());
