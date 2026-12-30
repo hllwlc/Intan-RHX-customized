@@ -827,9 +827,10 @@ void SorterModuleWindow::placeNotice() {
     const QRect area(pages_->mapTo(centralWidget(), QPoint(0, 0)), pages_->size());
     const int most = std::max(320, area.width() - 60);
     notice_text_->setWordWrap(false);
-    const int width = std::min(most, notice_->sizeHint().width() + 8);
+    const QSize one = notice_->sizeHint();  // 一行放得下时的大小
+    const int width = std::min(most, one.width() + 8);
     notice_text_->setWordWrap(true);
-    const int height = std::max(notice_->sizeHint().height(), notice_->layout()->totalHeightForWidth(width));
+    const int height = one.width() <= most ? one.height() : notice_->layout()->totalHeightForWidth(width);
     notice_->setGeometry(area.center().x() - width / 2, area.bottom() - height - 14, width, height);
 }
 
