@@ -5,6 +5,7 @@
 #define SPIKESORT_SPIKE_SORT_MODULE_H
 
 #include <QObject>
+#include <QPointer>
 
 #include <memory>
 
@@ -26,6 +27,8 @@ public:
     static SpikeSortModule* instance();
     // 由 ControlWindow::createMenus() 调用，返回 “Spike Sort” 菜单项。
     static QAction* menuAction(ControllerInterface* ci, SystemState* state, QWidget* parent);
+    // 仅在销毁控制器前调用。停止采集或单独关闭分选窗口时仍需排空 FIFO。
+    static void shutdown(ControllerInterface* ci);
 
     void showWindow();
 
@@ -34,6 +37,7 @@ public:
 
 private:
     explicit SpikeSortModule(QObject* parent = nullptr);
+    ~SpikeSortModule() override;
     void ensureThread();
 
     static SpikeSortModule* inst_;
@@ -42,7 +46,7 @@ private:
     QWidget* parentWidget_ = nullptr;
     std::shared_ptr<app::StateStore> state_;
     std::unique_ptr<SorterDataThread> thread_;
-    SorterModuleWindow* window_ = nullptr;  // Qt parent = parentWidget_
+    QPointer<SorterModuleWindow> window_;  // 主窗口可能已经销毁了这个子窗口
 };
 
 }  // namespace spikesort

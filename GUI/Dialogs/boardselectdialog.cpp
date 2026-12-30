@@ -34,6 +34,7 @@
 #include "GUI/rhxtheme.h"
 #include "scrollablemessageboxdialog.h"
 #include "advancedstartupdialog.h"
+#include "spike_sort_module.h"
 
 // Check if FrontPanel DLL is loaded, and create an instance of okCFrontPanel.
 BoardIdentifier::BoardIdentifier(QWidget *parent_) :
@@ -493,6 +494,10 @@ BoardSelectDialog::BoardSelectDialog(QString settingsFileName, QWidget *parent) 
 
 BoardSelectDialog::~BoardSelectDialog()
 {
+    // The sorter reads the controller's waveform FIFO even when its window is closed.
+    spikesort::SpikeSortModule::shutdown(controllerInterface);
+    // The event loop has returned, so the controller no longer uses the display.
+    delete controlWindow;
     if (boardIdentifier) delete boardIdentifier;
     if (dataFileReader) delete dataFileReader;
     if (controllerInterface) delete controllerInterface;

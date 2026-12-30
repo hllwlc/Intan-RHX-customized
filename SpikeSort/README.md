@@ -1,7 +1,7 @@
 # SpikeSort — RHX 内嵌实时分选模块
 
 把 C++/Qt6 实时 Spike 分选软件作为**自包含文件夹**集成进 Intan RHX。日常分选迭代只改本文件夹；
-RHX 核心仅有 4 处一次性、稳定的接入钩子。
+下文列出 RHX 与分选模块的接入点。
 
 - 菜单入口：**Tools → Spike Sort**
 - 数据通路：直读 RHX 内部 `WaveformFifo` 的 GPU HIGH 频段，**不走 TCP**，无 socket 背压。
@@ -65,9 +65,12 @@ SorterModuleWindow QTimer(40ms) → 仅刷新当前标签页 → 面板绘制
 - 检波在引擎线程，拟合在 `ThreadPool` 异步；`StateStore` 用 mutex 保护。
 - **模块停用/关窗时读线程仍 dummy-drain**（`requestReadNewData + freeOldData`）。
   否则 `ReaderSorter` 的 memory 游标会钉住 `freeWords`，即使不开窗也会在 ~45 s 溢出。
-  因此读线程在 `ControlWindow::createMenus()` 安装菜单时就启动（早于任何采集），常驻不退出。
+  因此读线程在 `ControlWindow::createMenus()` 安装菜单时就启动，停止采集或单独关窗时继续运行。
+- 退出程序时，`BoardSelectDialog` 在释放控制器前调用 `SpikeSortModule::shutdown()`。
+  分选窗口及其 Worker 先销毁，读线程停止并退出后，控制器才能释放 `WaveformFifo`。
+  主窗口在关闭时请求停止，等事件循环返回后再由 `BoardSelectDialog` 销毁，确保采集收尾时波形控件仍然有效。
 
-## 3. RHX 核心的 4 处钩子（一次性、稳定）
+## 3. RHX 接入点
 
 | 文件 | 改动 | 作用 |
 |---|---|---|
@@ -75,9 +78,17 @@ SorterModuleWindow QTimer(40ms) → 仅刷新当前标签页 → 面板绘制
 | `Engine/Processing/waveformfifo.h` | enum 增 `ReaderSorter` | 注册新 reader（数组按 `NumberOfReaders` 自动扩缩） |
 | `Engine/Processing/controllerinterface.h` | `getWaveformFifo()` 公有 accessor | 读线程访问私有 `waveformFifo` |
 | `GUI/Windows/controlwindow.cpp` | include + `toolsMenu->addAction(SpikeSortModule::menuAction(...))` | 加菜单项，并启动常驻读线程 |
+| `GUI/Dialogs/boardselectdialog.cpp` | 析构时调用 `SpikeSortModule::shutdown(controllerInterface)` | 在控制器释放 FIFO 前回收分选模块 |
 
-`controlwindow.h`、`controllerinterface.cpp`、`main.cpp` 均**未改动**：窗口由模块单例持有，
+分选窗口的 Qt 父对象是主窗口，模块通过 `QPointer` 跟踪其生命周期。
 读线程靠 `requestReadNewData` 返回值感知运行/停止，RHX 的 `resetBuffer/pauseBuffer` 泛型遍历自动覆盖新 reader。
+
+退出回归检查可使用 RHD 和 RHS Demo。每项重新启动程序，检查进程能正常退出。
+
+1. 不打开 Spike Sort，持续采集超过 45 秒，确认没有缓冲区溢出，再停止并退出。
+2. 采集中关闭并重开 Spike Sort，确认采集未中断且 Spike 计数恢复增长。停止再启动采集后再次检查。
+3. 保持分选窗口打开，分别在采集中和停止采集后关闭主窗口。
+4. 进入主窗口后不开始采集就退出。另一次采集停止后点击 Rewind，在波形回看过程中退出。
 
 ## 4. 构建
 

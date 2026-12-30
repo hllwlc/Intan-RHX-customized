@@ -168,7 +168,8 @@ ControlWindow::ControlWindow(SystemState* state_, CommandParser* parser_, Contro
 
     connect(state, SIGNAL(headstagesChanged()), this, SLOT(updateForChangeHeadstages()));
 
-    setAttribute(Qt::WA_DeleteOnClose);
+    // BoardSelectDialog owns this window. A close event can arrive inside
+    // runController()'s processEvents(), while it still needs the display.
 
     if (!state->testMode->getValue()) {
         showControlPanelButton = new QToolButton(this);
@@ -1675,6 +1676,7 @@ void ControlWindow::keyReleaseEvent(QKeyEvent *event)
 void ControlWindow::closeEvent(QCloseEvent *event)
 {
     // Perform any clean-up here before application closes.
+    state->sweeping = false;
     if (state->running)
         emit sendSetCommand("RunMode", "Stop");
 
