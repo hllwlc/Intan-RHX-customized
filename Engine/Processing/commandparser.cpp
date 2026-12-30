@@ -42,23 +42,55 @@ CommandParser::CommandParser(SystemState* state_, ControllerInterface *controlle
 }
 
 // After a stop command, the last data are still being written for a while (seconds, on a slow drive).  Commands that
-// arrive in the meantime could change what is being written or restart the board, so they are carried out afterwards.
-bool CommandParser::defer(const QString& name, std::function<void()> command)
+// arrive in the meantime could change what is being written or restart the board, so they are carried out afterwards,
+// strictly in order of arrival.  Returns true if the command has been queued.
+bool CommandParser::defer(bool startsBoard, std::function<void()> command)
 {
-    if (state->running || !state->controllerBusy) return false;
-    if (name != "stop") deferred.push_back({name, std::move(command)});
-    else deferred.remove_if([](const auto& d) { return d.first == "run" || d.first == "record" || d.first == "trigger"; });
+    const bool finishing = state->controllerBusy && !state->running;
+    if (!finishing && deferred.empty() && !deferredCommandActive) return false;
+    deferred.push_back({startsBoard, std::move(command)});
     return true;
 }
 
 void CommandParser::runDeferred()
 {
-    if (deferred.empty() || state->controllerBusy) return;
-    const auto command = std::move(deferred.front().second);
+    const bool finishing = state->controllerBusy && !state->running;
+    if (deferred.empty() || finishing || deferredCommandActive) return;
+    const auto [startsBoard, command] = std::move(deferred.front());
     deferred.pop_front();
-    // One at a time: a command that starts the board returns only when it has stopped.
+    // A command that starts the board returns only when it has stopped; those behind it are meant for the running board.
+    if (startsBoard && !deferred.empty()) QTimer::singleShot(0, this, &CommandParser::runDeferred);
+    deferredCommandActive = !startsBoard;   // Others may process events while they work: nothing may overtake them.
+    command();
+    if (startsBoard) return;
+    deferredCommandActive = false;
     if (!deferred.empty()) QTimer::singleShot(0, this, &CommandParser::runDeferred);
-    if (!state->closing) command();
+}
+
+void CommandParser::setCommandSlot(QString parameter, QString value)
+{
+    const bool isRunMode = parameter.toLower() == "runmode";
+    if (isRunMode && value.toLower() == "stop") {   // Never waits, and also cancels starts that have not happened yet.
+        const size_t waiting = deferred.size();
+        deferred.remove_if([](const auto& d) { return d.first; });
+        if (state->running || deferred.size() == waiting) setCommand(parameter, value);
+        return;
+    }
+    if (!defer(isRunMode, [this, parameter, value] { setCommand(parameter, value); })) setCommand(parameter, value);
+}
+
+void CommandParser::executeCommandSlot(QString action)
+{
+    if (!defer(false, [this, action] { executeCommand(action); })) executeCommand(action);
+}
+
+void CommandParser::executeCommandWithParameterSlot(QString action, QString parameter)
+{
+    // Stimulation triggers must never wait.
+    if (action.toLower().startsWith("manualstimtrigger") ||
+        !defer(false, [this, action, parameter] { executeCommandWithParameter(action, parameter); })) {
+        executeCommandWithParameter(action, parameter);
+    }
 }
 
 // Return a pointer to a Channel given a channel name in parameter.  If parameter doesn't fit any channel,
@@ -240,12 +272,10 @@ void CommandParser::getCommandSlot(QString parameter)
 
 // Check the input QString 'parameter' to try to find a valid 'Set' command. If one is found, it is called
 // using the input QString 'value'. If not, an error message is returned.
-void CommandParser::setCommandSlot(QString parameter, QString value)
+void CommandParser::setCommand(const QString& parameter, const QString& value)
 {
     QString parameterLower = parameter.toLower();
     QString valueLower = value.toLower();
-
-    if (defer(parameterLower == "runmode" ? valueLower : QString("set"), [this, parameter, value] { setCommandSlot(parameter, value); })) return;
 
     // Check in Global-level list for filename items
     QString pathOrBaseOrTimestamp;
@@ -334,10 +364,8 @@ void CommandParser::setCommandSlot(QString parameter, QString value)
     else emit TCPErrorSignal("Unrecognized parameter");
 }
 
-void CommandParser::executeCommandSlot(QString action)
+void CommandParser::executeCommand(const QString& action)
 {
-    if (defer("execute", [this, action] { executeCommandSlot(action); })) return;
-
     QString actionLower = action.toLower();
 
     if (actionLower == "measureimpedance") {
@@ -399,13 +427,10 @@ void CommandParser::executeCommandSlot(QString action)
     }
 }
 
-void CommandParser::executeCommandWithParameterSlot(QString action, QString parameter)
+void CommandParser::executeCommandWithParameter(const QString& action, const QString& parameter)
 {
     QString actionLower = action.toLower();
     QString parameterLower = parameter.toLower();
-
-    // Stimulation triggers must never wait.
-    if (actionLower == "loadsettingsfile" && defer("execute", [this, action, parameter] { executeCommandWithParameterSlot(action, parameter); })) return;
 
     if (actionLower == "manualstimtriggeron") {
         controllerInterface->manualStimTriggerOn(parameterLower);

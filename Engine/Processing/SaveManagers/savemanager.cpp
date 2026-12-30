@@ -184,7 +184,10 @@ QString SaveManager::getDateTimeStamp(const QString& pathPrefix, const QString& 
 {
     // Triggered recordings can follow each other within a second when the disk thread is catching up.  Move on to the next
     // second that is not taken, so that nothing is overwritten and the names still sort (and play back) in order.
-    for (QDateTime dateTime = QDateTime::currentDateTime(); ; dateTime = dateTime.addSecs(1)) {
+    QDateTime dateTime = QDateTime::currentDateTime();
+    if (lastDateTime.isValid() && lastDateTime.secsTo(dateTime) < 1) dateTime = lastDateTime.addSecs(1);
+    for ( ; ; dateTime = dateTime.addSecs(1)) {
+        lastDateTime = dateTime;
         const QString dateTimeStamp = "_" + dateTime.toString("yyMMdd") + "_" + dateTime.toString("HHmmss");
         if (pathPrefix.isEmpty() || !QFileInfo::exists(pathPrefix + dateTimeStamp + pathSuffix)) return dateTimeStamp;
     }

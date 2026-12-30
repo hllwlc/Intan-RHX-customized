@@ -64,12 +64,10 @@ void WaveformProcessorThread::run()
     QElapsedTimer loopTimer, workTimer, reportTimer;
 
     while (!stopThread) {
-        int numUsbWords = RHXDataBlock::dataBlockSizeInWords(type, numDataStreams);
-
         fill(cpuLoadHistory.begin(), cpuLoadHistory.end(), 0.0);
 
-        if (mode == Mode::Running) {
-            running = true;
+        if (running) {  // Set by startRunning(); mode may already say how to stop.
+            const int numUsbWords = RHXDataBlock::dataBlockSizeInWords(type, numDataStreams);
             firstTime = true;
             softwareRefInfoUpdated = false;
 
@@ -268,6 +266,7 @@ void WaveformProcessorThread::startRunning(int numDataStreams_)
     numDataStreams = numDataStreams_;
     tailLost = false;
     mode = Mode::Running;
+    running = true;
 }
 
 void WaveformProcessorThread::stopRunning()

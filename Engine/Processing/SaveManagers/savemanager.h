@@ -30,6 +30,7 @@
 #ifndef SAVEMANAGER_H
 #define SAVEMANAGER_H
 
+#include <QDateTime>
 #include "waveformfifo.h"
 #include "systemstate.h"
 #include "signalsources.h"
@@ -86,8 +87,9 @@ protected:
     SaveFile* liveNotesFile;
     QString liveNotesFileName;
 
-    // Current date and time, moved on if pathPrefix + stamp + pathSuffix already exists.
-    static QString getDateTimeStamp(const QString& pathPrefix = QString(), const QString& pathSuffix = QString());
+    // Current date and time, moved on if pathPrefix + stamp + pathSuffix already exists; always later than the last one.
+    QDateTime lastDateTime;
+    QString getDateTimeStamp(const QString& pathPrefix = QString(), const QString& pathSuffix = QString());
     void getAllWaveformPointers();
     QString intanFileExtension() const;
 

@@ -109,7 +109,7 @@ void SaveToDiskThread::run()
 //        QElapsedTimer loopTimer, workTimer, reportTimer;
         QElapsedTimer statusBarUpdateTimer;
 
-        if (keepGoing) {
+        if (keepGoing || (phase == Phase::Requested && needsData)) {    // Even if stopped again in the meantime
             phase = Phase::Running;
             // Read once keepGoing is set, i.e. when everything about this run has been decided.
             digitalTrigger = state->triggerSource->getValue().left(3).toUpper() == "DIG";
@@ -127,18 +127,18 @@ void SaveToDiskThread::run()
 //            workTimer.start();
 //            reportTimer.start();
             statusBarUpdateTimer.start();
-            needsData = sorterRun || state->recording;
             // After a stop request, keep going until everything already in the FIFO is on disk; otherwise a slow drive would
             // cost the last part of the recording, or a burst that the sorter has already reported.
             while (!stopThread) {
                 const bool draining = !keepGoing;   // Set after all other threads have finished: no more data will come.
-                if (draining && (writeErrorReported || !(isRecording || sorterRun))) break;
+                if (draining && (writeErrorReported || !(isRecording || sorterRun || manualRecording))) break;
 //                workTimer.restart();
                 int64_t playbackBlocks = state->getPlaybackBlocks();
                 bool lastRead = draining || (playbackBlocks - blocksWritten) == 1;
                 //bool lastRead = true;
 
-                if (!isRecording && state->recording) {     // Manual start recording.
+                if (!isRecording && manualRecording) {     // Manual start recording.
+                    manualRecording = false;
 //                    cout << "MANUAL START RECORD" << EndOfLine;
                     SaveFile::takeWriteFailure();   // Forget any failure left over from the previous recording.
                     writeErrorReported = false;
@@ -390,6 +390,8 @@ void SaveToDiskThread::startRunning()
         break;
     }
 
+    manualRecording = state->recording;
+    needsData = manualRecording || state->sorterTriggerArmed;
     keepGoing = true;
     phase = Phase::Requested;   // After keepGoing: Requested without keepGoing means "stopped again".
 }

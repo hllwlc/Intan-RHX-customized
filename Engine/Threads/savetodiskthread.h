@@ -93,6 +93,7 @@ private:
     enum class Phase { Idle, Requested, Running };
     std::atomic<Phase> phase{Phase::Idle};
     std::atomic<bool> needsData{false};
+    bool manualRecording = false;   // Set by startRunning(); then used by this thread only.
     std::atomic<bool> keepGoing;
     std::atomic<bool> stopThread;
     std::mutex saveManagerMutex;    // Live notes and stim amplitudes arrive on the GUI thread.

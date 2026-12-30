@@ -71,10 +71,14 @@ public slots:
 private:
     ControllerInterface *controllerInterface;
     SystemState *state;
-    std::list<std::pair<QString, std::function<void()>>> deferred;  // Name and command, in order of arrival.
+    std::list<std::pair<bool, std::function<void()>>> deferred;    // Starts the board?  And the command, in order of arrival.
+    bool deferredCommandActive = false;
 
-    bool defer(const QString& name, std::function<void()> command);
+    bool defer(bool startsBoard, std::function<void()> command);
     void runDeferred();
+    void setCommand(const QString& parameter, const QString& value);
+    void executeCommand(const QString& action);
+    void executeCommandWithParameter(const QString& action, const QString& parameter);
 
     void errorTCPReadOnly(const QString& parameter)
         { emit TCPErrorSignal(parameter + " cannot be changed through software after startup."); }
