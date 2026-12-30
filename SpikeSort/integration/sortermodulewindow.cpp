@@ -94,7 +94,7 @@ SorterModuleWindow::SorterModuleWindow(std::shared_ptr<app::StateStore> state,
     setupUi();
     loadSettings();
     resize(1440, 900);
-    setMinimumSize(1230, 640);  // 1080p 笔记本开 150% 缩放、扣掉标题栏和任务栏后剩 1280×640
+    setMinimumSize(1270, 640);  // 1080p 笔记本开 150% 缩放、扣掉标题栏和任务栏后剩 1280×640
     selectChannel(0);
 
     timer_ = new QTimer(this);

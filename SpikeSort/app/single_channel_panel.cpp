@@ -223,6 +223,9 @@ void SingleChannelPanel::refresh_units() {
 }
 
 void SingleChannelPanel::refresh() {
+    // 小屏又打开了设置时，窗口里剩下的高度放不下整页：先收起单元卡，把地方留给波形，收起设置就回来。
+    constexpr int kEnoughForCards = 480;
+    unit_scroll_->setVisible(window()->height() - mapTo(window(), QPoint(0, 0)).y() >= kEnoughForCards);
     scope_->set_data(state_->scope(channel_, 15000));
     if (mid_.isValid() && mid_.elapsed() < 200) return;
     mid_.restart();
