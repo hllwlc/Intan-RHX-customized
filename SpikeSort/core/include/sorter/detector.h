@@ -24,6 +24,7 @@ struct DetectorParams {
     float coincidence_ratio = 0.5f;
     int coincidence_min_channels = 8;
     int coincidence_window = 18;
+    int coincidence_tail = 90;             // 同步伪迹之后这么久内的事件一并剔除（3 ms，放大器还在恢复）
 
     // 各窗长按 30 kHz 下的时长定义，其他采样率按比例换算。
     static DetectorParams for_rate(double fs);
@@ -62,6 +63,7 @@ private:
     std::vector<int32_t> channel_indices_;
     std::unordered_map<int32_t, int64_t> next_allowed_ts_;
     std::vector<std::pair<int64_t, int32_t>> recent_;  // 最近事件（跨块判同步）
+    int64_t quiet_until_ = INT64_MIN;  // 最近一次同步伪迹的尾巴到哪为止
 };
 
 }  // namespace sorter

@@ -187,7 +187,7 @@ MultiChannelPanel::MultiChannelPanel(std::shared_ptr<StateStore> state, QWidget*
         {"global_rms", QStringLiteral("有效通道波形均方根 RMS=sqrt(mean(x²)) 的中位数")},
         {"global_snr", QStringLiteral("有效通道信噪比 SNR=波形幅值/噪声σ 的中位数")},
         {"valid_channels", QStringLiteral("有数据且不是坏道的通道")},
-        {"abnormal_channels", QStringLiteral("坏道：噪声 σ 超过中位数 3 倍、低于 1/4 或接近 0。不进平均值和活跃排名")},
+        {"abnormal_channels", QStringLiteral("坏道：噪声 σ 远高于（3 倍）或远低于（1/4）多数通道，或没有信号。不进平均值、活跃排名和放电触发。突然多出几十道时，先查接头")},
         {"units", QStringLiteral("合格 = 信噪比 ≥ 4、不贴近阈值、2 毫秒内的短间隔不超过随机期望的一半。\n暂定 = 波形清楚、没有短间隔，但放电还少，等久一点才能定。\n单元是软件分出的波形组，不等于神经元个数")},
         {"good_rate", QStringLiteral("好道峰数 ÷ 本段已分选时长 ÷ 好道数")},
         {"total_spikes", QStringLiteral("本段（上次清除数据或更换算法以来）检测到的峰数")},

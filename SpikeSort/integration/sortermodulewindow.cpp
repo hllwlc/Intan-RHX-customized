@@ -134,7 +134,7 @@ void SorterModuleWindow::setupUi() {
     ctrl->addWidget(threshold_spin_);
 
     artifact_reject_check_ = new QCheckBox(QStringLiteral("抑制同步伪迹"), control_bar);
-    artifact_reject_check_->setToolTip(QStringLiteral("0.6 毫秒内超过一半通道同时过阈，判为电刺激或共模干扰，整批剔除"));
+    artifact_reject_check_->setToolTip(QStringLiteral("0.6 毫秒内超过一半通道同时过阈，判为电刺激或共模干扰，连同之后 3 毫秒内的余波整批剔除。做电刺激时请勾上"));
     connect(artifact_reject_check_, &QCheckBox::toggled, this, &SorterModuleWindow::onArtifactToggled);
     ctrl->addWidget(artifact_reject_check_);
 

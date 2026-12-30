@@ -198,16 +198,28 @@ void StateStore::set_channel_threshold(int ch, float uv) {
     ch_[ch].has_threshold = true;
 }
 
-// 坏道规则沿用原版：噪声超过中位数 3 倍、低于 1/4，或基本为 0（没有信号）。
+// 坏道：噪声超过参考值 3 倍；或低于参考值 1/4 且小于 3 µV（好电极到不了这么低）；或基本为 0（没有信号）。
+// 参考值平时就是中位数。一个头松掉、一半通道乱跳时，中位数会偏到坏道那边，好道反被判坏、坏道反而放过；
+// 这时中位数会远高于下四分位数，改用下四分位数。噪声小于 3 µV 的（没接电极的输入）不参与定参考值。
 void StateStore::update_bad_channels() {
+    constexpr float kMinGoodSigmaUv = 3.0f;
     std::lock_guard<std::mutex> lk(mtx_);
-    std::vector<float> s;
-    for (const auto& c : ch_) if (c.noise.valid && c.noise.sigma > 1e-6f) s.push_back(c.noise.sigma);
-    const float med = median_of(s);
+    std::vector<float> all, live;
+    for (const auto& c : ch_) {
+        if (!c.noise.valid || c.noise.sigma <= 1e-6f) continue;
+        all.push_back(c.noise.sigma);
+        if (c.noise.sigma >= kMinGoodSigmaUv) live.push_back(c.noise.sigma);
+    }
+    const bool comparable = all.size() >= 2;
+    std::vector<float>& s = live.empty() ? all : live;
+    std::sort(s.begin(), s.end());
+    const float quarter = s.empty() ? 0.0f : s[(s.size() - 1) / 4];
+    float ref = median_of(s);
+    if (ref > 3.0f * quarter) ref = quarter;
     for (auto& c : ch_) {
         if (!c.noise.valid) { c.bad = false; continue; }
         const float x = c.noise.sigma;
-        c.bad = x <= 1e-6f || (s.size() >= 2 && (x > 3.0f * med || x < 0.25f * med));
+        c.bad = x <= 1e-6f || (comparable && (x > 3.0f * ref || (x < 0.25f * ref && x < kMinGoodSigmaUv)));
     }
 }
 
