@@ -161,6 +161,11 @@ ControlPanelBandwidthTab::ControlPanelBandwidthTab(ControllerInterface* controll
     softwareFilterGroupBox->setLayout(softwareFilterLayout);
 
     QVBoxLayout *mainLayout = new QVBoxLayout;
+    mainLayout->setContentsMargins(0, 8, 6, 0);
+    bandwidthLayout->setContentsMargins(0, 9, 0, 4);
+    softwareFilterLayout->setContentsMargins(0, 9, 0, 4);
+    lowPassLayout->setContentsMargins(0, 8, 0, 4);
+    highPassLayout->setContentsMargins(0, 8, 0, 4);
     mainLayout->addWidget(bandwidthGroupBox);
     mainLayout->addWidget(softwareFilterGroupBox);
     mainLayout->addLayout(viewFiltersRow);

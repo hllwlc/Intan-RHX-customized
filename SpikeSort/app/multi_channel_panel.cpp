@@ -26,7 +26,7 @@ constexpr int kTileH = 110;
 
 QImage render_tile(int channel, const std::vector<LabeledWave>& waves) {
     QImage img(kTileW, kTileH, QImage::Format_RGB32);
-    img.fill(QColor("#0E0E0E"));  // 原版 tile 底色
+    img.fill(QColor(theme::BG_PLOT));
     QPainter p(&img);
     p.setRenderHint(QPainter::Antialiasing, false);
     if (waves.empty()) { p.end(); return img; }
@@ -47,12 +47,12 @@ QImage render_tile(int channel, const std::vector<LabeledWave>& waves) {
         p.drawPolyline(poly);
     };
     // 灰色底层：全部 spike
-    p.setPen(QPen(QColor(210, 214, 220, 90), 1.0));
+    p.setPen(QPen(QColor(144, 169, 190, 84), 1.0));
     for (const auto& w : waves) draw_wave(w);
     // 彩色聚类层：unit>0 叠上面
     for (const auto& w : waves) {
         if (w.unit_id <= 0) continue;
-        QColor c = theme::unit_color(w.unit_id); c.setAlpha(200);
+        QColor c = theme::unit_color(w.unit_id); c.setAlpha(148);
         p.setPen(QPen(c, 1.0));
         draw_wave(w);
     }
@@ -81,21 +81,19 @@ void ChannelGrid::paintEvent(QPaintEvent*) {
     }
     const float tw = (width() - 2.0f * kMargin - (kCols - 1) * kGap) / kCols;
     const float th = (height() - 2.0f * kMargin - (kRows - 1) * kGap) / kRows;
-    QFont label_font("Microsoft YaHei");
-    label_font.setPixelSize(12);
-    label_font.setBold(true);
+    const QFont label_font = theme::axis_font(11);
     for (int i = 0; i < static_cast<int>(tiles_.size()); ++i) {
         int row = i / kCols, col = i % kCols;
         float left = kMargin + col * (tw + kGap);
         float top = kMargin + row * (th + kGap);
         p.drawPixmap(QRectF(left, top, tw, th), tiles_[i],
                      QRectF(0, 0, tiles_[i].width(), tiles_[i].height()));
-        p.setPen(QColor("#4C4C4C"));
+        p.setPen(QColor(theme::PLOT_BORDER));
         p.setBrush(Qt::NoBrush);
         p.drawRect(QRectF(left, top, tw, th));
         if (i < static_cast<int>(channels_.size())) {
             p.setFont(label_font);
-            p.setPen(QColor(theme::PLOT_FG));
+            p.setPen(QColor(theme::PLOT_MUTED));
             p.drawText(QRectF(left + 5, top + 1, tw - 10, 15), Qt::AlignLeft | Qt::AlignVCenter,
                        QString::number(channels_[i]));
         }
@@ -104,27 +102,23 @@ void ChannelGrid::paintEvent(QPaintEvent*) {
 
 MultiChannelPanel::MultiChannelPanel(std::shared_ptr<StateStore> state, QWidget* parent)
     : QWidget(parent), state_(std::move(state)) {
-    setStyleSheet(QString(
-        "QWidget { background-color: %1; color: %2; }"
-        "QLabel { background: transparent; color: %2; }"
-        "QToolTip { color: #000000; background-color: #F5F5F5; border: 1px solid #ADADAD; padding: 3px 5px; }")
-        .arg(theme::BG_PLOT, theme::PLOT_FG));
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(0);
 
     auto* splitter = new QSplitter(Qt::Horizontal, this);
+    splitter->setHandleWidth(2);
 
     // 左侧：全通道统计
     auto* stats_panel = new QWidget(splitter);
     stats_panel->setMinimumWidth(200);
     stats_panel->setMaximumWidth(320);
-    stats_panel->setStyleSheet(QString("background-color:%1;").arg(theme::BG_PLOT));
     auto* stats_layout = new QVBoxLayout(stats_panel);
-    stats_layout->setContentsMargins(10, 10, 10, 10);
+    stats_layout->setContentsMargins(15, 14, 14, 8);
     stats_layout->setSpacing(2);
     auto* title = new QLabel(QStringLiteral("全通道统计"), stats_panel);
-    title->setStyleSheet(QString("color:%1; font-size:15px; font-weight:600;").arg(theme::PLOT_MUTED));
+    title->setStyleSheet(QString("color:%1; font-size:15px; font-weight:600; padding-bottom:8px; border-bottom:1px solid %2;")
+                             .arg(theme::PLOT_FG, theme::PLOT_BORDER));
     stats_layout->addWidget(title);
     stats_layout->addSpacing(6);
     const std::vector<std::pair<std::string, QString>> specs = {
@@ -140,12 +134,12 @@ MultiChannelPanel::MultiChannelPanel(std::shared_ptr<StateStore> state, QWidget*
     for (const auto& kv : specs) {
         auto* name = new QLabel(kv.second, stats_panel);
         name->setWordWrap(true);
-        name->setStyleSheet(QString("color:%1; font-size:13px;").arg(theme::PLOT_MUTED));
+        name->setStyleSheet(QString("color:%1; font-size:12px;").arg(theme::PLOT_MUTED));
         bool is_measure = (kv.first == "global_noise" || kv.first == "global_amplitude" ||
                            kv.first == "global_rms" || kv.first == "global_snr");
         auto* value = new QLabel(is_measure ? QStringLiteral("—") : QStringLiteral("0"), stats_panel);
         value->setWordWrap(true);
-        value->setStyleSheet(QString("color:%1; font-size:20px; font-weight:600;").arg(theme::PLOT_FG));
+        value->setStyleSheet(theme::stat_style(kv.first == "total_spikes"));
         stats_layout->addWidget(name);
         stats_layout->addWidget(value);
         stats_layout->addSpacing(8);
@@ -171,7 +165,7 @@ MultiChannelPanel::MultiChannelPanel(std::shared_ptr<StateStore> state, QWidget*
     // 右侧：分页网格
     auto* right = new QWidget(splitter);
     auto* right_layout = new QVBoxLayout(right);
-    right_layout->setContentsMargins(0, 0, 0, 0);
+    right_layout->setContentsMargins(5, 5, 8, 2);
     right_layout->setSpacing(4);
     grid_ = new ChannelGrid(right);
     right_layout->addWidget(grid_, 1);
@@ -181,10 +175,6 @@ MultiChannelPanel::MultiChannelPanel(std::shared_ptr<StateStore> state, QWidget*
     page_label_->setStyleSheet(QString("color:%1; font-size:12px;").arg(theme::PLOT_MUTED));
     prev_btn_ = new QPushButton(QStringLiteral("◀ 上一页"), right);
     next_btn_ = new QPushButton(QStringLiteral("下一页 ▶"), right);
-    for (auto* b : {prev_btn_, next_btn_})
-        b->setStyleSheet(QString("color:%1; background:#1e1e1e; border:1px solid #444;"
-                                 " border-radius:3px; padding:3px 10px; font-size:12px;")
-                             .arg(theme::PLOT_FG));
     connect(prev_btn_, &QPushButton::clicked, this, &MultiChannelPanel::prev_page);
     connect(next_btn_, &QPushButton::clicked, this, &MultiChannelPanel::next_page);
     bar->addStretch(1);

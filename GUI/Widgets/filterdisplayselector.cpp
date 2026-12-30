@@ -242,6 +242,7 @@ FilterDisplaySelector::FilterDisplaySelector(SystemState* state_, QWidget* paren
     groupBox->setLayout(hLayout);
 
     QHBoxLayout* mainLayout = new QHBoxLayout;
+    mainLayout->setContentsMargins(0, 4, 0, 4);
     mainLayout->addWidget(groupBox);
     mainLayout->addStretch(1);
 

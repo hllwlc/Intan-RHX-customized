@@ -33,6 +33,7 @@
 
 #include <vector>
 #include <QtWidgets>
+#include "GUI/rhxtheme.h"
 #include "systemstate.h"
 
 class MultiWaveformPlot;
@@ -78,8 +79,8 @@ public:
     bool handleWheelEvent(int delta, bool shiftHeld, bool controlHeld);
     bool handleKeyPressEvent(int key);
 
-    const QColor scrollBarColor = Qt::gray;
-    const QColor scrollBarActiveColor = Qt::white;
+    const QColor scrollBarColor = QColor("#536e85");
+    const QColor scrollBarActiveColor = QColor(RhxTheme::Accent);
 
     void draw(QPainter &painter);
 

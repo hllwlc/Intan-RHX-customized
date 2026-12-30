@@ -32,6 +32,7 @@
 
 #include "chargerecoverydialog.h"
 #include "rhxglobals.h"
+#include "GUI/rhxtheme.h"
 
 // Charge recovery dialog - this allows users to select desired values for charge recovery parameters.
 ChargeRecoveryDialog::ChargeRecoveryDialog(bool chargeRecoveryMode,
@@ -117,7 +118,7 @@ void ChargeRecoveryDialog::onLineEditTextChanged()
                 (targetVoltageLineEdit->hasAcceptableInput()));
 
     if (!targetVoltageLineEdit->hasAcceptableInput()) {
-        targetVoltageRangeLabel->setStyleSheet("color: red");
+        targetVoltageRangeLabel->setStyleSheet(QStringLiteral("color: %1").arg(RhxTheme::Danger));
     } else {
         targetVoltageRangeLabel->setStyleSheet("");
     }

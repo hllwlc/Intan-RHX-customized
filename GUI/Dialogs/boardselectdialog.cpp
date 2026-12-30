@@ -31,6 +31,7 @@
 #include <QSettings>
 #include "datafilereader.h"
 #include "boardselectdialog.h"
+#include "GUI/rhxtheme.h"
 #include "scrollablemessageboxdialog.h"
 #include "advancedstartupdialog.h"
 
@@ -382,6 +383,8 @@ BoardSelectDialog::BoardSelectDialog(QString settingsFileName, QWidget *parent) 
     useOpenCL(true),
     playbackPorts(255)
 {
+    RhxTheme::applyToWindow(*this);
+
     // Information used by QSettings to save basic settings across sessions.
     QCoreApplication::setOrganizationName(OrganizationName);
     QCoreApplication::setOrganizationDomain(OrganizationDomain);

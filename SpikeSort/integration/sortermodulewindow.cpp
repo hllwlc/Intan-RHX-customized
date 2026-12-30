@@ -12,7 +12,6 @@
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStatusBar>
-#include <QStyleFactory>
 #include <QTabWidget>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -30,7 +29,7 @@ namespace spikesort {
 static QFrame* vsep() {
     auto* s = new QFrame();
     s->setFrameShape(QFrame::VLine);
-    s->setStyleSheet(QString("color:%1;").arg(app::theme::BORDER_COLOR));
+    s->setStyleSheet(QString("color:%1;").arg(app::theme::PLOT_BORDER));
     return s;
 }
 
@@ -39,11 +38,8 @@ SorterModuleWindow::SorterModuleWindow(std::shared_ptr<app::StateStore> state,
     : QMainWindow(parent), state_(std::move(state)), thread_(thread) {
     setupUi();
     loadSettings();
-    setStyleSheet(app::theme::light_stylesheet());
     setWindowTitle(QStringLiteral("Spike Sort — 实时分选"));
     resize(1280, 800);
-    // 用原生 Windows 风格（与独立程序一致），覆盖 RHX 全局的 Fusion。
-    setStyle(QStyleFactory::create("windowsvista"));
 
     timer_ = new QTimer(this);
     connect(timer_, &QTimer::timeout, this, &SorterModuleWindow::onTick);
@@ -59,13 +55,13 @@ void SorterModuleWindow::setupUi() {
     auto* central = new QWidget(this);
     setCentralWidget(central);
     auto* root = new QVBoxLayout(central);
-    root->setContentsMargins(8, 8, 8, 6);
-    root->setSpacing(8);
+    root->setContentsMargins(0, 0, 0, 4);
+    root->setSpacing(0);
 
     auto* control_bar = new QFrame(central);
     control_bar->setObjectName("ControlBar");
     auto* ctrl = new QHBoxLayout(control_bar);
-    ctrl->setContentsMargins(8, 6, 8, 6);
+    ctrl->setContentsMargins(12, 8, 12, 8);
     ctrl->setSpacing(8);
 
     clear_btn_ = new QPushButton(QStringLiteral("清除数据"), control_bar);
@@ -73,7 +69,6 @@ void SorterModuleWindow::setupUi() {
 
     ctrl->addWidget(new QLabel(QStringLiteral("阈值："), control_bar));
     threshold_mode_combo_ = new QComboBox(control_bar);
-    threshold_mode_combo_->setStyle(QStyleFactory::create("windowsvista"));
     threshold_mode_combo_->addItem(QStringLiteral("NSD倍数"), 0);
     threshold_mode_combo_->addItem(QStringLiteral("固定值"), 1);
     connect(threshold_mode_combo_, QOverload<int>::of(&QComboBox::currentIndexChanged),
@@ -113,7 +108,6 @@ void SorterModuleWindow::setupUi() {
 
     ctrl->addWidget(new QLabel(QStringLiteral("分选算法："), control_bar));
     sorter_combo_ = new QComboBox(control_bar);
-    sorter_combo_->setStyle(QStyleFactory::create("windowsvista"));
     sorter_combo_->addItem(QStringLiteral("PCA + GMM"), QStringLiteral("pca_gmm"));
     sorter_combo_->addItem(QStringLiteral("PCA + K-means"), QStringLiteral("pca_kmeans"));
     sorter_combo_->addItem(QStringLiteral("PCA + Bayesian EM"), QStringLiteral("pca_bayes"));
@@ -144,6 +138,7 @@ void SorterModuleWindow::setupUi() {
     root->addWidget(tabs_, 1);
 
     auto* sb = new QStatusBar(this);
+    sb->setObjectName("SorterStatus");
     setStatusBar(sb);
     fps_label_ = new QLabel(QStringLiteral("UI 刷新: 0.0 FPS"), sb);
     latency_label_ = new QLabel(QStringLiteral("分选延迟: 0.00 ms"), sb);

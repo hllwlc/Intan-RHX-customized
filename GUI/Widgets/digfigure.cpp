@@ -83,7 +83,7 @@ void DigFigure::uniqueRedraw(QPainter &painter)
                         highlitRefractoryPeriod ? durationLabelColorHL : durationLabelColor, "REFRACTORY", true);
 
     // Draw trigger marker.
-    painter.setPen(Qt::darkBlue);
+    painter.setPen(QColor(RhxTheme::Blue));
     painter.drawText(stimFrame.left(), fontMetrics().height() + 1, triggerLabel);
     painter.drawLine(x0, stimFrame.top(), x0, frame.bottom() - 5);
 

@@ -29,6 +29,7 @@
 //------------------------------------------------------------------------------
 #include <QtWidgets>
 #include "ampsettledialog.h"
+#include "GUI/rhxtheme.h"
 
 // Amp settle dialog - this allows users to select desired values for amplifier settle parameters.
 AmpSettleDialog::AmpSettleDialog(double lowerSettleBandwidth, bool useFastSettle, bool headstageGlobalSettle,
@@ -98,7 +99,7 @@ void AmpSettleDialog::onLineEditTextChanged()
                 (lowFreqSettleLineEdit->hasAcceptableInput()));
 
     if (!lowFreqSettleLineEdit->hasAcceptableInput()) {
-        lowRangeSettleLabel->setStyleSheet("color: red");
+        lowRangeSettleLabel->setStyleSheet(QStringLiteral("color: %1").arg(RhxTheme::Danger));
     } else {
         lowRangeSettleLabel->setStyleSheet("");
     }

@@ -29,6 +29,7 @@
 //------------------------------------------------------------------------------
 
 #include "filterplot.h"
+#include "GUI/rhxtheme.h"
 
 FilterPlot::FilterPlot(SystemState* state_, QWidget *parent) :
     QWidget(parent),
@@ -36,9 +37,9 @@ FilterPlot::FilterPlot(SystemState* state_, QWidget *parent) :
     logarithmic(true)
 {
     connect(state, SIGNAL(stateChanged()), this, SLOT(updateFromState()));
-    wideColor.setRgb(191, 128, 64);
-    highColor.setRgb(0, 156, 0);
-    lowColor.setRgb(0, 0, 255);
+    wideColor = QColor(RhxTheme::Amber);
+    highColor = QColor(RhxTheme::Accent);
+    lowColor = QColor(RhxTheme::Blue);
 
     setBackgroundRole(QPalette::Window);
     setAutoFillBackground(true);
@@ -105,7 +106,7 @@ void FilterPlot::resizeEvent(QResizeEvent* /* event */)
 {
     // Pixel map used for double buffering
     pixmap = QPixmap(size());
-    pixmap.fill();
+    pixmap.fill(QColor(RhxTheme::Window));
     adjustSize();
 //    pixmap.fill(this, 0, 0);
     update();
@@ -158,18 +159,18 @@ void FilterPlot::drawBackground(QPainter &painter)
     painter.eraseRect(rect());
 
     // Draw border around Widget display area.
-    painter.setPen(Qt::darkGray);
+    painter.setPen(QColor(RhxTheme::Border));
     QRect rect(0, 0, width() - 1, height() - 1);
 
-    painter.fillRect(rect, Qt::white);
+    painter.fillRect(rect, QColor(RhxTheme::Window));
     painter.drawRect(rect);
 }
 
-// Draw the white rectangle which contains the actual plot of the transfer function of gain vs. frequency.
+// Draw the rectangle which contains the actual plot of the transfer function of gain vs. frequency.
 void FilterPlot::drawPlottingRect(QPainter &painter)
 {
     // Draw border around plottingRect display area.
-    painter.setPen(Qt::darkGray);
+    painter.setPen(QColor(RhxTheme::Border));
     visibleTopLeft.setX(0.04 * width());
     actualTopLeft.setX(0.04 * width());
     visibleTopLeft.setY(0.2 * height());
@@ -180,14 +181,14 @@ void FilterPlot::drawPlottingRect(QPainter &painter)
     range = bottomRight.y() - actualTopLeft.y() + 1;
     QRect plottingRect(visibleTopLeft, bottomRight);
 
-    painter.fillRect(plottingRect, Qt::white);
+    painter.fillRect(plottingRect, QColor(RhxTheme::Plot));
     painter.drawRect(plottingRect);
 }
 
 // Label frequency axis.
 void FilterPlot::labelAxis(QPainter &painter)
 {
-    painter.setPen(Qt::black);
+    painter.setPen(QColor(RhxTheme::Text));
 
     // Label x axis.
     QPoint xLabelTopLeft(0.4 * width(), 0.85 * height());
@@ -243,14 +244,14 @@ void FilterPlot::drawHashmarks(QPainter &painter)
     }
 
     // Draw horizontal gray line at 0.707 (cutoff frequency).
-    painter.setPen(Qt::DotLine);
+    painter.setPen(QPen(QColor(RhxTheme::Muted), 1, Qt::DotLine));
     painter.drawLine(actualTopLeft.x(), bottomRight.y() - (range * 0.707), bottomRight.x(), bottomRight.y() - (range * 0.707));
 }
 
 // Draw vertical gray lines on a logarithmic scale.
 void FilterPlot::logLines(double start, double stop, double increment, QPainter &painter)
 {
-    painter.setPen(Qt::lightGray);
+    painter.setPen(QColor(RhxTheme::Grid));
 
     // Convert start, stop, and increment to hundredths for the for-loop, to avoid iterating with a double variable
     for (int currentXHundredth = start * 100; currentXHundredth <= stop * 100; currentXHundredth += increment * 100) {
@@ -262,7 +263,7 @@ void FilterPlot::logLines(double start, double stop, double increment, QPainter 
 // Draw a vertical gray line (for linear scale).
 void FilterPlot::line(double frequency, QPainter &painter)
 {
-    painter.setPen(Qt::lightGray);
+    painter.setPen(QColor(RhxTheme::Grid));
 
     int xpos = frequencyToRatio(frequency) * domain + actualTopLeft.x();
     painter.drawLine(xpos, actualTopLeft.y() + 1, xpos, bottomRight.y());
@@ -271,7 +272,7 @@ void FilterPlot::line(double frequency, QPainter &painter)
 // Draw a single hashmark at the given frequency.
 void FilterPlot::hashmark(double frequency, QPainter &painter)
 {
-    painter.setPen(Qt::black);
+    painter.setPen(QColor(RhxTheme::Text));
 
     double ratio = frequencyToRatio(frequency);
     QString label = QString::number(frequency);
@@ -364,7 +365,7 @@ void FilterPlot::drawHighFilter(QPainter &painter)
 
 void FilterPlot::drawWideBead(QPainter &painter)
 {
-    painter.setPen(Qt::black);
+    painter.setPen(QColor(RhxTheme::Text));
     painter.setBrush(wideColor);
     double pixelRatio = frequencyToRatio(currentFrequency);
     int xPixel = pixelRatio * domain + actualTopLeft.x();
@@ -374,7 +375,7 @@ void FilterPlot::drawWideBead(QPainter &painter)
 
 void FilterPlot::drawLowBead(QPainter &painter)
 {
-    painter.setPen(Qt::black);
+    painter.setPen(QColor(RhxTheme::Text));
     painter.setBrush(lowColor);
     double pixelRatio = frequencyToRatio(currentFrequency);
     int xPixel = pixelRatio * domain + actualTopLeft.x();
@@ -384,7 +385,7 @@ void FilterPlot::drawLowBead(QPainter &painter)
 
 void FilterPlot::drawHighBead(QPainter &painter)
 {
-    painter.setPen(Qt::black);
+    painter.setPen(QColor(RhxTheme::Text));
     painter.setBrush(highColor);
     double pixelRatio = frequencyToRatio(currentFrequency);
     int xPixel = pixelRatio * domain + actualTopLeft.x();
@@ -433,7 +434,7 @@ void FilterPlot::checkForNotchMinimum(bool logarithmic, double thisF, int previo
 // Draw a legend distinguishing hardware and composite functions.
 void FilterPlot::drawLegend(QPainter &painter)
 {
-    painter.setPen(Qt::black);
+    painter.setPen(QColor(RhxTheme::Text));
 
     QString lowFilterString = tr("  LOW Pass Response");
     QString wideFilterString = tr("  WIDE Band Response");

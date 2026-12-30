@@ -31,6 +31,7 @@
 #include <QtWidgets>
 #include "rhxregisters.h"
 #include "stimparamdialog.h"
+#include "GUI/rhxtheme.h"
 
 StimParamDialog::StimParamDialog(SystemState* state_, Channel* channel_, QWidget *parent) :
     QDialog(parent),
@@ -704,13 +705,13 @@ void StimParamDialog::calculateCharge()
 
     if (imbalance < .001) {  // If there's no imbalance, display text in a green font.
         chargeBalanceLabel->setText("Charge is perfectly balanced.");
-        chargeBalanceLabel->setStyleSheet("QLabel {color: green}");
+        chargeBalanceLabel->setStyleSheet(QStringLiteral("QLabel {color: %1}").arg(RhxTheme::Accent));
     } else if (imbalance < 10.0) {  // If there's an imbalance of less than 10%, display text in a yellow font.
         chargeBalanceLabel->setText("Charge is imbalanced by " + QString::number(imbalance, 'f', 1) + "%.");
-        chargeBalanceLabel->setStyleSheet("QLabel {color: orange}");
+        chargeBalanceLabel->setStyleSheet(QStringLiteral("QLabel {color: %1}").arg(RhxTheme::Amber));
     } else {  // If there's an imbalance of more than 10%, display text in a red font.
         chargeBalanceLabel->setText("Charge is imbalanced by " + QString::number(imbalance, 'f', 1) + "%.");
-        chargeBalanceLabel->setStyleSheet("QLabel {color: red}");
+        chargeBalanceLabel->setStyleSheet(QStringLiteral("QLabel {color: %1}").arg(RhxTheme::Danger));
     }
 
     // Update total positive and negative charge labels.

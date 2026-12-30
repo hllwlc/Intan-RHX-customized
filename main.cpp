@@ -32,6 +32,7 @@
 #include <QCommandLineParser>
 #include <QStyleFactory>
 #include "boardselectdialog.h"
+#include "GUI/rhxtheme.h"
 
 int main(int argc, char *argv[])
 {
@@ -50,6 +51,7 @@ int main(int argc, char *argv[])
     QString settingsFileName = parser.value(settingsOption);
 
     app.setStyle(QStyleFactory::create("Fusion"));
+    RhxTheme::apply(app);
     BoardSelectDialog boardSelectDialog(settingsFileName);
     return app.exec();
 }

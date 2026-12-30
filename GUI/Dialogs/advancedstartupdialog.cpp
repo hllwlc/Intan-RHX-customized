@@ -1,3 +1,4 @@
+#include "GUI/rhxtheme.h"
 #include "advancedstartupdialog.h"
 #include <QtWidgets>
 
@@ -132,7 +133,7 @@ AdvancedStartupDialog::AdvancedStartupDialog(bool &useOpenCL_, uint8_t &playback
     testModeGroupBox->setDisabled(demoMode);
 
     QPalette palette;
-    palette.setColor(QPalette::WindowText, demoMode ? Qt::gray : Qt::black);
+    palette.setColor(QPalette::WindowText, demoMode ? QColor(RhxTheme::Muted) : QColor(RhxTheme::Text));
     testModeGroupBox->setPalette(palette);
 
     QVBoxLayout *mainLayout = new QVBoxLayout;
@@ -208,7 +209,7 @@ void AdvancedStartupDialog::updateUIForTestMode()
     synthMaxChannelsGroupBox->setDisabled(testModeSelected);
 
     QPalette palette;
-    palette.setColor(QPalette::WindowText, testModeSelected ? Qt::gray : Qt::black);
+    palette.setColor(QPalette::WindowText, testModeSelected ? QColor(RhxTheme::Muted) : QColor(RhxTheme::Text));
     playbackControlGroupBox->setPalette(palette);
     synthMaxChannelsGroupBox->setPalette(palette);
 }

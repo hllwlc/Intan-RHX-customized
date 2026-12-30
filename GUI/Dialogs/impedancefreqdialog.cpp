@@ -31,6 +31,9 @@
 #include <QtWidgets>
 
 #include "impedancefreqdialog.h"
+#include "GUI/rhxtheme.h"
+
+static const QString rangeWarningStyle = QStringLiteral("color: %1").arg(RhxTheme::Danger);
 
 // Electrode impedance measurement frequency selection dialog - this
 // allows users to select a new measurement frequency, while validating
@@ -119,14 +122,14 @@ void ImpedanceFreqDialog::onLineEditTextChanged()
     bool inRange = true;
 
     if (value < lowerLimitSample || value > upperLimitSample) {
-        sampleRangeLabel->setStyleSheet("color: red");
+        sampleRangeLabel->setStyleSheet(rangeWarningStyle);
         inRange = false;
     } else {
         sampleRangeLabel->setStyleSheet("");
     }
     if (value < lowerLimitBandwidth || value > upperLimitBandwidth) {
-        bandwidth1RangeLabel->setStyleSheet("color: red");
-        bandwidth2RangeLabel->setStyleSheet("color: red");
+        bandwidth1RangeLabel->setStyleSheet(rangeWarningStyle);
+        bandwidth2RangeLabel->setStyleSheet(rangeWarningStyle);
         inRange = false;
     } else {
         bandwidth1RangeLabel->setStyleSheet("");

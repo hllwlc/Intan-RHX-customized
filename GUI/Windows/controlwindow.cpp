@@ -30,6 +30,7 @@
 
 #include <QSettings>
 #include <QtMultimedia>
+#include "GUI/rhxtheme.h"
 #include "setthresholdsdialog.h"
 #include "autocolordialog.h"
 #include "autogroupdialog.h"
@@ -39,6 +40,7 @@
 #include "renamechanneldialog.h"
 #include "referenceselectdialog.h"
 #include "controlwindow.h"
+#include <QFontDatabase>
 #include "scrollablemessageboxdialog.h"
 #include "spike_sort_module.h"
 
@@ -148,6 +150,7 @@ ControlWindow::ControlWindow(SystemState* state_, CommandParser* parser_, Contro
     mainCpuLoad(0.0)
 
 {
+    RhxTheme::applyToWindow(*this);
     setAcceptDrops(true);
 
     // For test mode, set removed UI elements to nullptr
@@ -181,6 +184,7 @@ ControlWindow::ControlWindow(SystemState* state_, CommandParser* parser_, Contro
     connect(this, SIGNAL(setTimeLabel(QString)), this, SLOT(updateTimeLabel(QString)));
 
     controlButtons = new QToolBar(this);
+    controlButtons->setIconSize(QSize(22, 22));
     if (state->playback->getValue()) {
         controlButtons->addAction(jumpToStartAction);
         controlButtons->addAction(jumpBack10SecAction);
@@ -207,6 +211,7 @@ ControlWindow::ControlWindow(SystemState* state_, CommandParser* parser_, Contro
     }
 
     if (!state->testMode->getValue()) {
+        controlButtons->addSeparator();
         controlButtons->addAction(chooseFileFormatAction);
         controlButtons->addAction(selectFilenameAction);
         controlButtons->addAction(recordAction);
@@ -221,14 +226,16 @@ ControlWindow::ControlWindow(SystemState* state_, CommandParser* parser_, Contro
         timeLabel = new QLabel("<b>00:00:00</b>", this);
         int fontSize = 14;
         if (state->highDPIScaleFactor > 1) fontSize = 21;
-        QFont timeFont("Courier New", fontSize);
+        QFont timeFont = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+        timeFont.setFamilies({"Menlo", "Consolas", "DejaVu Sans Mono", timeFont.family()});
+        timeFont.setPointSize(fontSize);
         timeLabel->setFont(timeFont);
         timeLabel->setContentsMargins(margin, 0, margin, 0);
         QHBoxLayout* timeLayout = new QHBoxLayout;
         timeLayout->addWidget(timeLabel);
         timeLayout->setContentsMargins(0, 0, 0, 0);
         QFrame* timeBox = new QFrame(this);
-        timeBox->setFrameStyle(QFrame::Box | QFrame::Plain);
+        timeBox->setObjectName("TimeBox");
         timeBox->setLayout(timeLayout);
         controlButtons->addWidget(timeBox);
     }
@@ -287,6 +294,7 @@ ControlWindow::ControlWindow(SystemState* state_, CommandParser* parser_, Contro
     controlPanelCol->addWidget(controlPanel);
 
     QHBoxLayout *mainLayout = new QHBoxLayout;
+    mainLayout->setContentsMargins(6, 5, 5, 4);
     mainLayout->addLayout(controlPanelCol);
     mainLayout->setAlignment(controlPanelCol, Qt::AlignTop);
 
@@ -815,7 +823,7 @@ void ControlWindow::createStatusBar()
     statusBar()->addWidget(statusBarLabel, 1);
     statusBar()->setSizeGripEnabled(false); // Fixed window size
     QLabel* versionLabel = new QLabel(QStringLiteral("v0.1.1"));
-    versionLabel->setStyleSheet(QStringLiteral("color: #555555; padding-right: 4px;"));
+    versionLabel->setStyleSheet(QStringLiteral("color: %1; padding-right: 4px;").arg(RhxTheme::Muted));
     statusBar()->addPermanentWidget(versionLabel);  // 主窗口右下角版本号
 }
 

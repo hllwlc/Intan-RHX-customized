@@ -1,5 +1,6 @@
 #include "controlpanelconfiguretab.h"
 #include "testcontrolpanel.h"
+#include "GUI/rhxtheme.h"
 #include "controlwindow.h"
 
 #include <algorithm>
@@ -174,7 +175,7 @@ TestControlPanel::TestControlPanel(ControllerInterface *controllerInterface_, Ab
     QLabel *measuredFrequencyLabel = new QLabel(tr("Measured Frequency:"), this);
     measuredFrequency = new QLabel("N/A", this);
     measuredFrequencyFeedback = new QLabel("Not tested", this);
-    measuredFrequencyFeedback->setStyleSheet("QLabel { color : orange; }");
+    measuredFrequencyFeedback->setStyleSheet(QStringLiteral("color: %1;").arg(RhxTheme::Amber));
 
     measuredFrequencyRow->addStretch();
     measuredFrequencyRow->addWidget(measuredFrequencyLabel);
@@ -185,7 +186,7 @@ TestControlPanel::TestControlPanel(ControllerInterface *controllerInterface_, Ab
     QLabel *measuredAmplitudeLabel = new QLabel(tr("Measured Amplitude:"), this);
     measuredAmplitude = new QLabel("N/A", this);
     measuredAmplitudeFeedback = new QLabel("Not tested", this);
-    measuredAmplitudeFeedback->setStyleSheet("QLabel { color : orange; }");
+    measuredAmplitudeFeedback->setStyleSheet(QStringLiteral("color: %1;").arg(RhxTheme::Amber));
     measuredAmplitudeRow->addStretch();
     measuredAmplitudeRow->addWidget(measuredAmplitudeLabel);
     measuredAmplitudeRow->addWidget(measuredAmplitude);
@@ -719,8 +720,8 @@ void TestControlPanel::checkInputWave()
     measuredFrequency->setText(QString::number((int) round(f)) + " Hz");
     measuredAmplitude->setText(QString::number((int) round(A)) + " uV");
 
-    QString styleSheetRed("QLabel {color : red; }");
-    QString styleSheetGreen("QLabel {color : green; }");
+    const QString styleSheetRed = QStringLiteral("color: %1;").arg(RhxTheme::Danger);
+    const QString styleSheetGreen = QStringLiteral("color: %1;").arg(RhxTheme::Accent);
 
     if (f < 90) {
         measuredFrequencyFeedback->setText("Low: target 100 Hz");
@@ -2347,9 +2348,10 @@ bool TestControlPanel::generateReport(QVector<QVector<double> > channels)
         if (isOutsideExpectedValue(auxIn3Median, auxInExpectedMedian)) high_error = true;
     }
 
-    viewReportButton->setStyleSheet(high_error ? "QPushButton {background-color: red; }" : "QPushButton {background-color: green; }");
+    viewReportButton->setStyleSheet(QStringLiteral("background-color: %1; color: %2;")
+                                      .arg(high_error ? RhxTheme::Danger : RhxTheme::Accent, RhxTheme::Plot));
     reportLabel->setText(high_error ? "Bad" : "Good");
-    reportLabel->setStyleSheet(high_error ? "QLabel { color: red; }" : "QLabel { color : green; }");
+    reportLabel->setStyleSheet(QStringLiteral("color: %1;").arg(high_error ? RhxTheme::Danger : RhxTheme::Accent));
     return !high_error;
 }
 
@@ -2735,10 +2737,10 @@ void TestControlPanel::viewReport()
     QString report_string = "";
     bool firstLine = true;
 
-    QString redHtml = "<font color=\"Red\">";
-    QString greenHtml = "<font color=\"Green\">";
-    QString blackHtml = "<font color=\"Black\">";
-    QString orangeHtml = "<font color=\"Orange\">";
+    QString redHtml = QStringLiteral("<font color=\"%1\">").arg(RhxTheme::Danger);
+    QString greenHtml = QStringLiteral("<font color=\"%1\">").arg(RhxTheme::Accent);
+    QString blackHtml = QStringLiteral("<font color=\"%1\">").arg(RhxTheme::Text);
+    QString orangeHtml = QStringLiteral("<font color=\"%1\">").arg(RhxTheme::Amber);
 
     // Recalculate report (in case parameters were changed since test was run)
     checkDCWaveforms();

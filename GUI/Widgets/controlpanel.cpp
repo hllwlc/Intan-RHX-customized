@@ -52,6 +52,7 @@ ControlPanel::ControlPanel(ControllerInterface *controllerInterface_, SystemStat
     analogLabel(nullptr)
 {
     topLabel = new QLabel(tr("Selection Properties"), this);
+    topLabel->setObjectName("SelectionHeading");
 
     hideControlPanelButton = new QToolButton(this);
     hideControlPanelButton->setIcon(QIcon(":/images/hideicon.png"));
@@ -81,16 +82,21 @@ ControlPanel::ControlPanel(ControllerInterface *controllerInterface_, SystemStat
     mainLayout->addLayout(createDisplayLayout());
     mainLayout->addWidget(tabWidget);
     mainLayout->setContentsMargins(0, 0, 0, 0);
+    mainLayout->setSpacing(5);
 
     QWidget *mainWidget = new QWidget(this);
+    mainWidget->setObjectName("AcquisitionPanel");
     mainWidget->setLayout(mainLayout);
 
     QScrollArea *scrollArea = new QScrollArea(this);
     scrollArea->setWidget(mainWidget);
+    scrollArea->setWidgetResizable(true);
     scrollArea->setFrameShape(QFrame::NoFrame);
-    scrollArea->setMinimumWidth(mainWidget->sizeHint().width());
+    // Reserve the vertical scrollbar so narrower displays keep the rightmost controls visible.
+    scrollArea->setMinimumWidth(mainWidget->sizeHint().width() + scrollArea->verticalScrollBar()->sizeHint().width());
 
     QVBoxLayout *scrollLayout = new QVBoxLayout;
+    scrollLayout->setContentsMargins(6, 5, 0, 0);
     scrollLayout->addWidget(scrollArea);
 
     setLayout(scrollLayout);
@@ -192,6 +198,7 @@ QHBoxLayout* ControlPanel::createSelectionLayout()
     connect(colorAttribute, SIGNAL(clicked()), this, SLOT(promptColorChange()));
 
     selectionNameLabel = new QLabel(tr("no selection"), this);
+    selectionNameLabel->setObjectName("SelectionName");
     selectionImpedanceLabel = new QLabel(tr("no selection"), this);
     selectionReferenceLabel = new QLabel(tr("no selection"), this);
     if (state->getControllerTypeEnum() == ControllerStimRecord) {

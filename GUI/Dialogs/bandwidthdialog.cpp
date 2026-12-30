@@ -31,6 +31,9 @@
 #include <QtWidgets>
 #include "abstractrhxcontroller.h"
 #include "bandwidthdialog.h"
+#include "GUI/rhxtheme.h"
+
+static const QString rangeWarningStyle = QStringLiteral("color: %1").arg(RhxTheme::Danger);
 
 SimpleBandwidthDialog::SimpleBandwidthDialog(double lowerBandwidth, double upperBandwidth, double sampleRate,
                                              QWidget *parent) :
@@ -54,7 +57,7 @@ SimpleBandwidthDialog::SimpleBandwidthDialog(double lowerBandwidth, double upper
             AbstractRHXController::getSampleRateString(AbstractRHXController::nearestSampleRate(sampleRate));
     nyquistWarningLabel = new QLabel(tr("Warning: Nyquist frequency violation (sample rate = ") +
                                      QString::fromStdString(sampleRateString) + ")", this);
-    nyquistWarningLabel->setStyleSheet("color: red");
+    nyquistWarningLabel->setStyleSheet(rangeWarningStyle);
 
     lowFreqLineEdit = new QLineEdit(QString::number(lowerBandwidth, 'f', 2), this);
     lowFreqLineEdit->setFixedWidth(lowFreqLineEdit->fontMetrics().horizontalAdvance("500.000"));
@@ -118,13 +121,13 @@ void SimpleBandwidthDialog::onLineEditTextChanged()
                                                         highFreqLineEdit->hasAcceptableInput());
 
     if (!lowFreqLineEdit->hasAcceptableInput()) {
-        lowRangeLabel->setStyleSheet("color: red");
+        lowRangeLabel->setStyleSheet(rangeWarningStyle);
     } else {
         lowRangeLabel->setStyleSheet("");
     }
 
     if (!highFreqLineEdit->hasAcceptableInput()) {
-        highRangeLabel->setStyleSheet("color: red");
+        highRangeLabel->setStyleSheet(rangeWarningStyle);
     } else {
         highRangeLabel->setStyleSheet("");
     }
@@ -172,7 +175,7 @@ AdvancedBandwidthDialog::AdvancedBandwidthDialog(double lowerBandwidth, double u
             AbstractRHXController::getSampleRateString(AbstractRHXController::nearestSampleRate(sampleRate));
     nyquistWarningLabel = new QLabel(tr("Warning: Nyquist frequency violation (sample rate = ") +
                                      QString::fromStdString(sampleRateString) + ")", this);
-    nyquistWarningLabel->setStyleSheet("color: red");
+    nyquistWarningLabel->setStyleSheet(rangeWarningStyle);
 
     dspFreqLineEdit = new QLineEdit(QString::number(dspCutoffFreq, 'f', 2), this);
     dspFreqLineEdit->setFixedWidth(dspFreqLineEdit->fontMetrics().horizontalAdvance("500.000"));
@@ -259,19 +262,19 @@ void AdvancedBandwidthDialog::onLineEditTextChanged()
                 highFreqLineEdit->hasAcceptableInput());
 
     if (!dspFreqLineEdit->hasAcceptableInput() && dspEnableCheckBox->isChecked()) {
-        dspRangeLabel->setStyleSheet("color: red");
+        dspRangeLabel->setStyleSheet(rangeWarningStyle);
     } else {
         dspRangeLabel->setStyleSheet("");
     }
 
     if (!lowFreqLineEdit->hasAcceptableInput()) {
-        lowRangeLabel->setStyleSheet("color: red");
+        lowRangeLabel->setStyleSheet(rangeWarningStyle);
     } else {
         lowRangeLabel->setStyleSheet("");
     }
 
     if (!highFreqLineEdit->hasAcceptableInput()) {
-        highRangeLabel->setStyleSheet("color: red");
+        highRangeLabel->setStyleSheet(rangeWarningStyle);
     } else {
         highRangeLabel->setStyleSheet("");
     }

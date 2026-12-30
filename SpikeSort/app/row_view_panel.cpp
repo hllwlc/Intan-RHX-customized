@@ -4,7 +4,6 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QComboBox>
-#include <QStyleFactory>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMouseEvent>
@@ -26,8 +25,8 @@ constexpr int kRowHeight = 136;
 
 QColor heat_color(float t) {
     static const float stops[][4] = {
-        {0.00f, 255, 255, 255}, {0.20f, 255, 247, 204}, {0.45f, 254, 217, 118},
-        {0.70f, 253, 141, 60}, {0.88f, 227, 26, 28}, {1.00f, 153, 0, 13},
+        {0.00f, 17, 37, 60}, {0.20f, 30, 68, 104}, {0.45f, 36, 136, 163},
+        {0.70f, 71, 215, 193}, {0.88f, 172, 232, 151}, {1.00f, 255, 194, 105},
     };
     t = std::max(0.0f, std::min(1.0f, t));
     int i = 0;
@@ -94,7 +93,7 @@ void HeatmapCanvas::mousePressEvent(QMouseEvent* event) {
 void HeatmapCanvas::paintEvent(QPaintEvent*) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, false);
-    p.fillRect(rect(), QColor("#F5F5F5"));
+    p.fillRect(rect(), QColor(theme::BG_PLOT));
     int n = state_->num_channels();
     float w = static_cast<float>(width()) / cols_;
     float h = static_cast<float>(height()) / rows_;
@@ -112,10 +111,10 @@ void HeatmapCanvas::paintEvent(QPaintEvent*) {
         QColor fill = heat_color(ratio);
         float brightness = 0.299f * fill.red() + 0.587f * fill.green() + 0.114f * fill.blue();
         p.fillRect(rect, fill);
-        if (active_.count(ch)) p.setPen(QPen(QColor(theme::ACCENT_PRIMARY), 2.0));
-        else p.setPen(QPen(QColor(theme::BORDER_COLOR), 1.0));
+        if (active_.count(ch)) p.setPen(QPen(QColor(theme::ACCENT_PRIMARY), 1.25));
+        else p.setPen(QPen(QColor(theme::BG_PLOT), 1.0));
         p.drawRect(rect);
-        QColor text = brightness > 140 ? QColor("#1A1A1A") : QColor("#FFFFFF");
+        QColor text = brightness > 140 ? QColor(theme::BG_PLOT) : QColor("#FFFFFF");
         if (draw_numbers) {
             p.setFont(num_font);
             p.setPen(text);
@@ -146,7 +145,7 @@ void RowOverlay::paintEvent(QPaintEvent*) {
     QPainter p(this);
     p.fillRect(rect(), QColor(theme::BG_PLOT));
     QRectF ov(0, 0, width(), height());
-    float pl = ov.left() + 38, pr = ov.right() - 6;
+    float pl = ov.left() + 42, pr = ov.right() - 6;
     float pt = ov.top() + 4, pb = ov.bottom() - 20;
     // 自动对称量程（与单通道一致）：maxabs 取整到 50，最小 50
     float scale = 1.0f;
@@ -157,27 +156,28 @@ void RowOverlay::paintEvent(QPaintEvent*) {
     int W0 = waves_.empty() ? 60 : static_cast<int>(waves_.front().waveform.size());
     float xmax_ms = (W0 - 1) / 30.0f;
     auto xof = [&](float ms) { return pl + (pr - pl) * ms / xmax_ms; };
-    p.setFont(QFont("Microsoft YaHei", 7));
-    QPen grid(QColor(255, 255, 255, 41));
+    p.setFont(theme::axis_font(9));
+    QPen grid{QColor(RhxTheme::Grid)};
     for (int k = -2; k <= 2; ++k) {
         float val = nice * k / 2.0f;
         float yy = yof(val);
         p.setPen(grid); p.drawLine(QPointF(pl, yy), QPointF(pr, yy));
-        p.setPen(QColor(theme::PLOT_FG));
-        p.drawText(static_cast<int>(ov.left() + 16), static_cast<int>(yy + 4), QString::number(static_cast<int>(val)));
+        p.setPen(QColor(theme::PLOT_MUTED));
+        p.drawText(QRectF(ov.left() + 12, yy - 6, pl - 16, 12), Qt::AlignRight | Qt::AlignVCenter,
+                   QString::number(static_cast<int>(val)));
     }
     for (float ms = 0.0f; ms <= xmax_ms + 0.01f; ms += 0.5f) {
         float xx = xof(ms);
         p.setPen(grid); p.drawLine(QPointF(xx, pt), QPointF(xx, pb));
-        p.setPen(QColor(theme::PLOT_FG));
+        p.setPen(QColor(theme::PLOT_MUTED));
         QString lab = (static_cast<int>(ms * 2) % 2 == 0) ? QString::number(ms, 'f', 0) : QString::number(ms, 'f', 1);
         p.drawText(static_cast<int>(xx - 6), static_cast<int>(ov.bottom() - 11), lab);
     }
-    p.setPen(QPen(QColor("#94A3B8"), 1, Qt::DashLine));
+    p.setPen(QPen(QColor(theme::PLOT_MUTED), 1, Qt::DashLine));
     float ty = yof(threshold_);
     if (ty > pt && ty < pb) p.drawLine(QPointF(pl, ty), QPointF(pr, ty));
     for (const auto& w : waves_) {
-        QColor c = theme::unit_color(w.unit_id); c.setAlpha(150); p.setPen(c);
+        QColor c = theme::unit_color(w.unit_id); c.setAlpha(100); p.setPen(c);
         int W = static_cast<int>(w.waveform.size());
         QPolygonF poly; poly.reserve(W);
         for (int i = 0; i < W; ++i)
@@ -185,7 +185,7 @@ void RowOverlay::paintEvent(QPaintEvent*) {
         p.drawPolyline(poly);
     }
     p.setBrush(Qt::NoBrush);
-    p.setPen(QColor(theme::PLOT_FG));
+    p.setPen(QColor(theme::PLOT_MUTED));
     p.drawLine(QPointF(pl, pt), QPointF(pl, pb));
     p.drawLine(QPointF(pl, pb), QPointF(pr, pb));
     p.save();
@@ -206,6 +206,7 @@ void RowFeature::paintEvent(QPaintEvent*) {
     p.fillRect(rect(), QColor(theme::BG_PLOT));
     QRectF ft(0, 0, width(), height());
     p.setPen(QColor(theme::PLOT_BORDER)); p.drawRect(ft.adjusted(0, 0, -1, -1));
+    ft.adjust(6, 6, -6, -6);
     float mnx = 1e9f, mxx = -1e9f, mny = 1e9f, mxy = -1e9f; int cnt = 0;
     for (const auto& w : waves_) if (w.coords.size() >= 2) {
         mnx = std::min(mnx, w.coords[0]); mxx = std::max(mxx, w.coords[0]);
@@ -239,15 +240,16 @@ void RowUnitPane::paintEvent(QPaintEvent*) {
     p.fillRect(rect(), QColor(theme::BG_PLOT));
     QRectF pane(0, 0, width(), height());
     p.setPen(QColor(theme::PLOT_BORDER)); p.drawRect(pane.adjusted(0, 0, -1, -1));
-    p.setFont(QFont("Microsoft YaHei", 8));
+    p.setFont(theme::axis_font(11));
     p.setPen(theme::unit_color(uid_));
     p.drawText(pane.left() + 4, pane.top() + 12, QString("U%1 · %2 条").arg(uid_).arg(count_));
     float upt = pane.top() + 16, upb = pane.bottom() - 2;
+    p.setClipRect(QRectF(pane.left() + 1, upt, pane.width() - 2, upb - upt));
     auto uyof = [&](float v) { return upt + (upb - upt) * (140.0f - v) / 400.0f; };
-    p.setPen(QPen(QColor("#94A3B8"), 1, Qt::DashLine));
+    p.setPen(QPen(QColor(theme::PLOT_MUTED), 1, Qt::DashLine));
     float uthy = uyof(threshold_);
     if (uthy > upt && uthy < upb) p.drawLine(QPointF(pane.left(), uthy), QPointF(pane.right(), uthy));
-    QColor c = theme::unit_color(uid_); c.setAlpha(160); p.setPen(c);
+    QColor c = theme::unit_color(uid_); c.setAlpha(100); p.setPen(c);
     for (const auto& w : waves_) {
         int W = static_cast<int>(w.waveform.size());
         QPolygonF poly; poly.reserve(W);
@@ -321,7 +323,6 @@ void ChannelRow::refresh(int ch, float threshold) {
 // ---- ChannelRows ----
 ChannelRows::ChannelRows(std::shared_ptr<StateStore> state, QWidget* parent)
     : QWidget(parent), state_(std::move(state)) {
-    setStyleSheet(QString("background-color:%1;").arg(theme::BG_PLOT));
     layout_ = new QVBoxLayout(this);
     layout_->setContentsMargins(0, 0, 0, 0); layout_->setSpacing(2);
     layout_->addStretch(1);
@@ -361,9 +362,9 @@ RowViewPanel::RowViewPanel(std::shared_ptr<StateStore> state, QWidget* parent)
     ll->setSpacing(6);
     auto* header = new QHBoxLayout();
     title_ = new QLabel(left);
-    title_->setStyleSheet("font-size:13px; font-weight:600;");
+    title_->setStyleSheet("font-size:12px; font-weight:600;");
     summary_ = new QLabel(left);
-    summary_->setStyleSheet(QString("color:%1;").arg(theme::TEXT_MUTED));
+    summary_->setStyleSheet(QString("color:%1; font-size:11px;").arg(theme::PLOT_MUTED));
     header->addWidget(title_);
     header->addStretch(1);
     header->addWidget(summary_);
@@ -388,28 +389,21 @@ RowViewPanel::RowViewPanel(std::shared_ptr<StateStore> state, QWidget* parent)
     ll->addLayout(quick);
     hint_ = new QLabel(QStringLiteral("当前：默认前 32 通道（0–31）"), left);
     hint_->setWordWrap(true);
-    hint_->setStyleSheet(QString("color:%1; font-size:11px;").arg(theme::TEXT_MUTED));
+    hint_->setStyleSheet(QString("color:%1; font-size:11px;").arg(theme::PLOT_MUTED));
     ll->addWidget(hint_);
 
     auto* right = new QWidget(splitter);
-    right->setStyleSheet(QString(
-        "QWidget{background-color:%1;}"
-        "QLabel{background:transparent;color:%2;}"
-        "QComboBox{background-color:#F5F5F5;color:#000000;border:1px solid #ADADAD;border-radius:4px;padding:3px 8px;}"
-        "QComboBox QAbstractItemView{background-color:#F5F5F5;color:#000000;}")
-        .arg(theme::BG_PLOT, theme::PLOT_FG));
     auto* rl = new QVBoxLayout(right);
     rl->setContentsMargins(4, 4, 4, 4);
     rl->setSpacing(2);
     auto* header_row = new QHBoxLayout();
     header_row->setSpacing(8);
     auto* desc = new QLabel(QStringLiteral("逐通道 Spike 视图：叠加波形 | PCA 3D特征空间(2维展示) | 各分类波形"), right);
-    desc->setStyleSheet(QString("color:%1; font-size:13px; font-weight:600;").arg(theme::PLOT_MUTED));
+    desc->setStyleSheet(QString("color:%1; font-size:13px; font-weight:600;").arg(theme::PLOT_FG));
     header_row->addWidget(desc);
     header_row->addStretch(1);
     header_row->addWidget(new QLabel(QStringLiteral("网格通道："), right));
     grid_combo_ = new QComboBox(right);
-    grid_combo_->setStyle(QStyleFactory::create("windowsvista"));
     grid_combo_->addItem(QStringLiteral("16 通道"), 16);
     grid_combo_->addItem(QStringLiteral("32 通道"), 32);
     grid_combo_->setCurrentIndex(1);
@@ -422,8 +416,6 @@ RowViewPanel::RowViewPanel(std::shared_ptr<StateStore> state, QWidget* parent)
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
     scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    scroll->setStyleSheet(QString("QScrollArea{background-color:%1;border:none;}").arg(theme::BG_PLOT));
-    scroll->viewport()->setStyleSheet(QString("background-color:%1;").arg(theme::BG_PLOT));
     rows_ = new ChannelRows(state_, scroll);
     scroll->setWidget(rows_);
     rl->addWidget(scroll, 1);
