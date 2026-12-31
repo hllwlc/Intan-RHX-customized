@@ -40,16 +40,42 @@ double SorterDataThread::sampleRate() const {
 
 void SorterDataThread::collectAmpChannels() {
     ampNames_.clear();
+    std::vector<bool> enabled;
     SignalSources* ss = state_->signalSources;
     for (int g = 0; g < ss->numGroups(); ++g) {
         SignalGroup* grp = ss->groupByIndex(g);
         for (int c = 0; c < grp->numChannels(); ++c) {
             Channel* ch = grp->channelByIndex(c);
-            if (ch->getSignalType() == AmplifierSignal)
+            if (ch->getSignalType() == AmplifierSignal) {
                 ampNames_.push_back(ch->getNativeNameString());
+                enabled.push_back(ch->isEnabled());
+            }
         }
     }
     numChannels_.store(static_cast<int>(ampNames_.size()));
+    {
+        std::lock_guard<std::mutex> lk(enMtx_);
+        channelEnabled_ = std::move(enabled);
+    }
+}
+
+void SorterDataThread::collectEnabledStates() {
+    std::vector<bool> enabled;
+    SignalSources* ss = state_->signalSources;
+    for (int g = 0; g < ss->numGroups(); ++g) {
+        SignalGroup* grp = ss->groupByIndex(g);
+        for (int c = 0; c < grp->numChannels(); ++c) {
+            Channel* ch = grp->channelByIndex(c);
+            if (ch->getSignalType() == AmplifierSignal) enabled.push_back(ch->isEnabled());
+        }
+    }
+    std::lock_guard<std::mutex> lk(enMtx_);
+    channelEnabled_ = std::move(enabled);
+}
+
+std::vector<bool> SorterDataThread::enabledStates() const {
+    std::lock_guard<std::mutex> lk(enMtx_);
+    return channelEnabled_;
 }
 
 void SorterDataThread::rebuildPlan() {
@@ -90,6 +116,7 @@ std::vector<sorter::WaveformBlock> SorterDataThread::poll(int max_blocks) {
 
 void SorterDataThread::run() {
     while (!stop_.load()) {
+        if (enabledDirty_.exchange(false)) collectEnabledStates();
         if (!enabled_.load()) {
             // 停用：dummy-drain，保持 ReaderSorter 游标推进，FIFO 不被钉住。
             if (fifo_->requestReadNewData(WaveformFifo::ReaderSorter, FramesPerBlock))

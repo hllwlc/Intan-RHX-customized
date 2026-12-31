@@ -22,6 +22,8 @@ public:
     int num_channels() const override { return thread_->numChannels(); }
     int64_t dropped() const override { return thread_->dropped(); }
     void reset_dropped() override { thread_->reset_dropped(); }
+    std::vector<bool> enabled_states() const override { return thread_->enabledStates(); }
+    void refresh_enabled() override { thread_->refreshEnabled(); }
 
 private:
     SorterDataThread* thread_;

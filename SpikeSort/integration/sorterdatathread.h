@@ -37,6 +37,9 @@ public:
     void reset_dropped() { dropped_.store(0); }
     double sampleRate() const;
     int numChannels() const { return numChannels_.load(); }
+    // RHX 通道 enable 状态（与放大器通道顺序一致）；Worker 每 2s 调 refresh_enabled，实际刷新在 run 线程。
+    std::vector<bool> enabledStates() const;
+    void refreshEnabled() { enabledDirty_.store(true); }
 
 protected:
     void run() override;
@@ -47,6 +50,7 @@ private:
         GpuWaveformAddress high;
     };
     void collectAmpChannels();   // 刷新 ampNames_（RHX 放大器通道顺序）
+    void collectEnabledStates(); // 仅刷新 enable 状态快照
     void rebuildPlan();          // 仅在 run 线程调用
     void pushBounded(sorter::WaveformBlock&& blk);
 
@@ -63,6 +67,10 @@ private:
     std::vector<std::string> ampNames_;   // 仅 run 线程/构造期访问
     std::vector<PlanEntry> plan_;
     int blocksPerRead_ = 1;  // 128 样本/块，与独立程序 RhxClient 一致，保证阈值重估/预热节奏对齐
+
+    mutable std::mutex enMtx_;
+    std::vector<bool> channelEnabled_;
+    std::atomic<bool> enabledDirty_{false};
 
     mutable std::mutex qMtx_;
     std::deque<sorter::WaveformBlock> queue_;
